@@ -1,0 +1,177 @@
+import React, { useState, useEffect } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import { announcementsAPI } from '../../services/api';
+import TopBar from '../../components/layout/TopBar';
+import Button from '../../components/common/Button';
+import Input, { Textarea } from '../../components/common/Input';
+import { Card } from '../../components/common/Card';
+import { Modal, LoadingSpinner, EmptyState } from '../../components/common/StatCard';
+import { Megaphone, PlusCircle, Trash2, Clock, User } from 'lucide-react';
+import toast from 'react-hot-toast';
+
+export const AnnouncementsPage = () => {
+  const { isAdmin } = useAuth();
+  const [announcements, setAnnouncements] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  // Create Modal
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [createLoading, setCreateLoading] = useState(false);
+  const [newAnn, setNewAnn] = useState({ title: '', body: '', audience: 'all' });
+
+  const fetchAnnouncements = async () => {
+    setLoading(true);
+    try {
+      const res = await announcementsAPI.list();
+      setAnnouncements(res.data || []);
+    } catch {
+      toast.error('Failed to load announcements');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchAnnouncements();
+  }, []);
+
+  const handleCreate = async (e) => {
+    e.preventDefault();
+    setCreateLoading(true);
+    try {
+      await announcementsAPI.create(newAnn);
+      toast.success('Announcement published');
+      setIsCreateOpen(false);
+      setNewAnn({ title: '', body: '', audience: 'all' });
+      fetchAnnouncements();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to publish announcement');
+    } finally {
+      setCreateLoading(false);
+    }
+  };
+
+  const handleDelete = async (id) => {
+    if (!window.confirm('Delete this announcement?')) return;
+    try {
+      await announcementsAPI.delete(id);
+      toast.success('Announcement removed');
+      fetchAnnouncements();
+    } catch {
+      toast.error('Failed to delete announcement');
+    }
+  };
+
+  return (
+    <div className="flex-1 flex flex-col">
+      <TopBar
+        title="Announcements & Bulletins"
+        subtitle="Official communications, study jam updates, and technical guidelines"
+        actions={
+          isAdmin ? (
+            <Button
+              variant="primary"
+              size="sm"
+              icon={PlusCircle}
+              onClick={() => setIsCreateOpen(true)}
+            >
+              Post Announcement
+            </Button>
+          ) : null
+        }
+      />
+
+      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-5xl">
+        {loading ? (
+          <LoadingSpinner text="Loading announcements..." />
+        ) : announcements.length === 0 ? (
+          <EmptyState
+            title="No announcements yet"
+            message="No bulletins have been published to the student portal yet."
+            icon={Megaphone}
+            action={
+              isAdmin ? (
+                <Button variant="primary" size="sm" onClick={() => setIsCreateOpen(true)}>
+                  Post First Announcement
+                </Button>
+              ) : null
+            }
+          />
+        ) : (
+          <div className="space-y-4">
+            {announcements.map((ann) => (
+              <Card key={ann.id} className="hover:border-[#383838]">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="space-y-2 flex-1">
+                    <h3 className="text-base font-bold text-[#f5f5f5]">{ann.title}</h3>
+                    <p className="text-xs text-[#b0b0b0] leading-relaxed whitespace-pre-line">
+                      {ann.body}
+                    </p>
+                    <div className="flex items-center gap-3 text-[11px] text-[#777777] pt-2">
+                      <span className="flex items-center gap-1 text-[#f4c453]">
+                        <User className="w-3 h-3" />
+                        {ann.author_name}
+                      </span>
+                      <span>•</span>
+                      <span className="flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {new Date(ann.published_at).toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+
+                  {isAdmin && (
+                    <button
+                      onClick={() => handleDelete(ann.id)}
+                      className="p-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
+                      title="Delete announcement"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Create Announcement Modal */}
+      <Modal
+        isOpen={isCreateOpen}
+        onClose={() => setIsCreateOpen(false)}
+        title="Publish Community Announcement"
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleCreate} className="space-y-4">
+          <Input
+            label="Title *"
+            placeholder="e.g. AWS Certification Voucher Distribution Update"
+            value={newAnn.title}
+            onChange={(e) => setNewAnn({ ...newAnn, title: e.target.value })}
+            required
+          />
+          <Textarea
+            label="Message Body *"
+            placeholder="Write announcement details..."
+            rows={5}
+            value={newAnn.body}
+            onChange={(e) => setNewAnn({ ...newAnn, body: e.target.value })}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-4">
+            <Button variant="ghost" onClick={() => setIsCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" isLoading={createLoading}>
+              Publish Now
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};
+
+export default AnnouncementsPage;
+

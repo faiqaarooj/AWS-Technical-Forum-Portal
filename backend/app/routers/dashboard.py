@@ -1,0 +1,451 @@
+"""Dashboard router — metrics and overviews for Admin and Student."""
+
+from typing import Optional
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+from sqlalchemy import or_
+
+from app.database import get_db
+from app.models.user import User, UserRole, AccountStatus
+from app.models.student_profile import StudentProfile
+from app.models.team import Team
+from app.models.task import Task, TaskStatus
+from app.models.domain import Domain
+from app.models.domain_membership import DomainMembership, MembershipStatus
+from app.models.task_assignment import TaskAssignment
+from app.models.submission import Submission
+from app.models.review import Review, ReviewDecision
+from app.models.learning_session import LearningSession
+from app.models.badge import Badge, StudentBadge
+from app.models.announcement import Announcement
+from app.models.event import Event
+from app.routers.sessions import parse_objectives_to_list, normalize_resource_dict
+from app.services.task_progress_service import get_student_task_progress, get_student_personalized_checklist
+from app.middleware.auth import require_admin, get_current_user
+from app.utils.helpers import is_task_overdue
+
+router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
+
+
+@router.get("/admin")
+def get_admin_dashboard(
+    domain_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
+    """Admin dashboard metrics and overview with optional domain workspace filtering."""
+    domain_obj = None
+    if domain_id:
+        domain_obj = db.query(Domain).filter(Domain.id == domain_id).first()
+
+    now = datetime.now(timezone.utc)
+
+    if domain_obj:
+        # Enrolled students for this domain
+        enrolled_user_ids = [
+            m.user_id
+            for m in db.query(DomainMembership.user_id)
+            .filter(
+                DomainMembership.domain_id == domain_id,
+                DomainMembership.status == MembershipStatus.active,
+            )
+            .all()
+        ]
+        total_students = db.query(User).filter(User.id.in_(enrolled_user_ids)).count() if enrolled_user_ids else 0
+        active_students = (
+            db.query(User)
+            .filter(
+                User.id.in_(enrolled_user_ids),
+                User.account_status == AccountStatus.active,
+            )
+            .count()
+            if enrolled_user_ids
+            else 0
+        )
+        pending_invitations = (
+            db.query(User)
+            .filter(
+                User.id.in_(enrolled_user_ids),
+                User.account_status == AccountStatus.pending,
+            )
+            .count()
+            if enrolled_user_ids
+            else 0
+        )
+
+        active_teams = (
+            db.query(StudentProfile.team_id)
+            .filter(
+                StudentProfile.user_id.in_(enrolled_user_ids),
+                StudentProfile.team_id.isnot(None),
+            )
+            .distinct()
+            .count()
+            if enrolled_user_ids
+            else 0
+        )
+
+        domain_tasks = db.query(Task).filter(Task.domain_id == domain_id)
+        open_tasks = domain_tasks.filter(Task.status.in_([TaskStatus.not_started, TaskStatus.in_progress])).count()
+        all_tasks = domain_tasks.all()
+        overdue_tasks = sum(1 for t in all_tasks if is_task_overdue(t.deadline, t.status.value))
+        pending_reviews = domain_tasks.filter(Task.status.in_([TaskStatus.submitted, TaskStatus.under_review])).count()
+
+        recent_submissions = (
+            db.query(Submission)
+            .join(Task, Submission.task_id == Task.id)
+            .filter(Task.domain_id == domain_id)
+            .order_by(Submission.submitted_at.desc())
+            .limit(5)
+            .all()
+        )
+    else:
+        total_students = db.query(User).filter(User.role == UserRole.student).count()
+        active_students = db.query(User).filter(User.role == UserRole.student, User.account_status == AccountStatus.active).count()
+        pending_invitations = db.query(User).filter(User.account_status == AccountStatus.pending).count()
+        active_teams = db.query(Team).count()
+
+        open_tasks = db.query(Task).filter(Task.status.in_([TaskStatus.not_started, TaskStatus.in_progress])).count()
+        all_tasks = db.query(Task).all()
+        overdue_tasks = sum(1 for t in all_tasks if is_task_overdue(t.deadline, t.status.value))
+        pending_reviews = db.query(Task).filter(Task.status.in_([TaskStatus.submitted, TaskStatus.under_review])).count()
+
+        # Recent submissions awaiting review
+        recent_submissions = (
+            db.query(Submission)
+            .order_by(Submission.submitted_at.desc())
+            .limit(5)
+            .all()
+        )
+
+    recent_subs_list = []
+    for s in recent_submissions:
+        sp = s.submitter.student_profile
+        recent_subs_list.append({
+            "id": s.id,
+            "task_id": s.task_id,
+            "task_title": s.task.title if s.task else None,
+            "domain_name": s.task.domain.name if (s.task and s.task.domain) else None,
+            "domain_code": s.task.domain.code if (s.task and s.task.domain) else None,
+            "submitter_name": sp.full_name if sp else s.submitter.email,
+            "submitted_at": s.submitted_at,
+            "version": s.version,
+            "task_status": s.task.status.value if s.task else None,
+        })
+
+    domain_info = None
+    if domain_obj:
+        domain_info = {
+            "id": domain_obj.id,
+            "code": domain_obj.code,
+            "name": domain_obj.name,
+            "description": domain_obj.description,
+            "icon": domain_obj.icon,
+        }
+
+    return {
+        "domain_info": domain_info,
+        "metrics": {
+            "total_students": total_students,
+            "active_students": active_students,
+            "pending_invitations": pending_invitations,
+            "active_teams": active_teams,
+            "open_tasks": open_tasks,
+            "overdue_tasks": overdue_tasks,
+            "pending_reviews": pending_reviews,
+        },
+        "recent_submissions": recent_subs_list,
+    }
+
+
+@router.get("/student")
+def get_student_dashboard(
+    domain_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Student dashboard overview — assigned tasks, enrolled domains, announcements, events."""
+    sp = current_user.student_profile
+    team_id = sp.team_id if sp else None
+
+    # Get student's enrolled domains
+    student_memberships = (
+        db.query(DomainMembership, Domain)
+        .join(Domain, DomainMembership.domain_id == Domain.id)
+        .filter(
+            DomainMembership.user_id == current_user.id,
+            DomainMembership.status == MembershipStatus.active,
+            Domain.is_active == True,
+        )
+        .all()
+    )
+    enrolled_domain_ids = [d.id for _, d in student_memberships]
+    enrolled_domains_data = [
+        {
+            "id": d.id,
+            "name": d.name,
+            "code": d.code,
+            "description": d.description,
+            "icon": d.icon,
+            "role": m.role.value,
+        }
+        for m, d in student_memberships
+    ]
+
+    # Get student's tasks
+    assignment_subquery = db.query(TaskAssignment.task_id).filter(
+        or_(
+            TaskAssignment.user_id == current_user.id,
+            TaskAssignment.team_id == team_id if team_id else False,
+        )
+    )
+    task_query = db.query(Task).filter(
+        or_(
+            Task.id.in_(assignment_subquery),
+            Task.assignment_type == "all"
+        ),
+        Task.is_published == True,
+    )
+
+    if domain_id:
+        task_query = task_query.filter(Task.domain_id == domain_id)
+    else:
+        # Enforce domain isolation: only show tasks from student's enrolled domains
+        task_query = task_query.filter(
+            or_(
+                Task.domain_id.in_(enrolled_domain_ids),
+                Task.domain_id == None
+            )
+        )
+
+    tasks = task_query.order_by(Task.deadline.asc().nulls_last()).all()
+
+    now = datetime.now(timezone.utc)
+    task_items = []
+    completed_count = 0
+    in_progress_count = 0
+    pending_count = 0
+    mandatory_total = 0
+    mandatory_approved = 0
+
+    challenges_list = []
+    for t in tasks:
+        # Get student's personal task progress and personalized checklist
+        derived_status, sub, latest_rev = get_student_task_progress(db, current_user.id, t)
+        personalized_checklist = get_student_personalized_checklist(db, current_user.id, t)
+
+        latest_review_dict = None
+        star_rating = None
+        is_outstanding = False
+        if latest_rev:
+            latest_review_dict = {
+                "id": latest_rev.id,
+                "decision": latest_rev.decision.value,
+                "feedback": latest_rev.feedback,
+                "comments": latest_rev.feedback,  # alias for frontend display
+                "star_rating": latest_rev.star_rating,
+                "is_outstanding": latest_rev.is_outstanding,
+                "criteria_scores": latest_rev.criteria_scores or {},
+                "reviewed_at": latest_rev.reviewed_at.isoformat() if latest_rev.reviewed_at else None,
+            }
+            star_rating = latest_rev.star_rating
+            is_outstanding = latest_rev.is_outstanding
+
+        submission_dict = None
+        if sub:
+            submission_dict = {
+                "id": sub.id,
+                "task_id": sub.task_id,
+                "submitted_by": sub.submitted_by,
+                "submitted_at": sub.submitted_at.isoformat() if sub.submitted_at else None,
+                "text_content": sub.text_content,
+                "link": sub.link,
+                "version": sub.version,
+                "note": sub.note,
+                "review": latest_review_dict,
+            }
+
+        challenge_status = derived_status
+
+        is_mand = bool(t.is_mandatory if hasattr(t, "is_mandatory") and t.is_mandatory is not None else True)
+        if is_mand:
+            mandatory_total += 1
+            if challenge_status == "approved":
+                mandatory_approved += 1
+
+        if challenge_status == "approved":
+            completed_count += 1
+        elif challenge_status in ["in_progress", "submitted", "changes_requested"]:
+            in_progress_count += 1
+        else:
+            pending_count += 1
+
+        # Look up related resource if linked to session document
+        related_resource = None
+        if t.session_id and t.related_resource_id:
+            s_obj = db.query(LearningSession).filter(LearningSession.id == t.session_id).first()
+            if s_obj and s_obj.resources:
+                for r in s_obj.resources:
+                    if isinstance(r, dict) and r.get("id") == t.related_resource_id:
+                        related_resource = {
+                            "id": r.get("id"),
+                            "title": r.get("title"),
+                            "type": r.get("type"),
+                            "filename": r.get("filename") or r.get("original_name") or r.get("title"),
+                            "url": r.get("url"),
+                            "session_id": s_obj.id,
+                            "session_title": s_obj.title,
+                        }
+                        break
+
+        dom = t.domain
+        challenge_card = {
+            "id": t.id,
+            "title": t.title,
+            "description": t.description,
+            "priority": t.priority.value,
+            "deadline": t.deadline.isoformat() if t.deadline else None,
+            "status": challenge_status,
+            "is_mandatory": is_mand,
+            "learning_objectives": t.learning_objectives,
+            "tools_required": t.tools_required,
+            "expected_outcome": t.expected_outcome,
+            "checklist": personalized_checklist,
+            "requirement_doc_name": t.requirement_doc_name,
+            "phase_number": t.phase_number,
+            "week_number": t.week_number,
+            "session_id": t.session_id,
+            "submission_format": t.submission_format or "github_or_link",
+            "related_resource_id": t.related_resource_id,
+            "related_resource": related_resource,
+            "order_index": t.order_index,
+            "domain_id": t.domain_id,
+            "domain_name": dom.name if dom else "Technical Track",
+            "domain_code": dom.code if dom else None,
+            "has_submission": sub is not None,
+            "submission_id": sub.id if sub else None,
+            "submitted_at": sub.submitted_at.isoformat() if sub else None,
+            "submission_link": sub.link if sub else None,
+            "submission": submission_dict,
+            "latest_review": latest_review_dict,
+            "star_rating": star_rating,
+            "is_outstanding": is_outstanding,
+        }
+        challenges_list.append(challenge_card)
+        task_items.append(challenge_card)
+
+    progress_percent = round((mandatory_approved / mandatory_total) * 100) if mandatory_total > 0 else 0
+
+    # Learning Sessions for Week 1
+    active_domain_id = domain_id or (enrolled_domain_ids[0] if enrolled_domain_ids else None)
+    sessions_query = db.query(LearningSession).filter(
+        LearningSession.phase_number == 1,
+        LearningSession.week_number == 1,
+        LearningSession.is_published == True,
+    )
+    if active_domain_id:
+        sessions_query = sessions_query.filter(LearningSession.domain_id == active_domain_id)
+    learning_sessions = sessions_query.order_by(LearningSession.session_number.asc()).all()
+
+    sessions_data = []
+    for s in learning_sessions:
+        raw_resources = s.resources or []
+        student_resources = [
+            normalize_resource_dict(r, session=s)
+            for r in raw_resources
+            if (r.get("status", "published") == "published" and r.get("is_published", True) is not False)
+        ]
+        sessions_data.append({
+            "id": s.id,
+            "session_number": s.session_number,
+            "title": s.title,
+            "description": s.description,
+            "scheduled_at": s.scheduled_at.isoformat() if s.scheduled_at else None,
+            "objectives": parse_objectives_to_list(s.objectives),
+            "resources": student_resources,
+            "meeting_link": s.meeting_link,
+            "domain_name": s.domain.name if s.domain else None,
+        })
+
+    # Awarded Badges
+    student_badges = (
+        db.query(StudentBadge)
+        .filter(StudentBadge.user_id == current_user.id, StudentBadge.revoked_at.is_(None))
+        .order_by(StudentBadge.awarded_at.desc())
+        .all()
+    )
+    badges_data = [
+        {
+            "id": sb.id,
+            "badge_code": sb.badge.code,
+            "badge_title": sb.badge.title,
+            "badge_description": sb.badge.description,
+            "badge_icon": sb.badge.badge_icon,
+            "domain_name": sb.domain.name if sb.domain else "Technical Track",
+            "verification_id": sb.verification_id,
+            "canva_url": sb.canva_export_url or sb.badge.canva_template_url,
+            "awarded_at": sb.awarded_at.isoformat(),
+        }
+        for sb in student_badges
+    ]
+
+    # Recent announcements
+    announcements = db.query(Announcement).order_by(Announcement.published_at.desc()).limit(3).all()
+    ann_items = [
+        {
+            "id": a.id,
+            "title": a.title,
+            "body": a.body,
+            "published_at": a.published_at,
+        }
+        for a in announcements
+    ]
+
+    # Upcoming events
+    events = db.query(Event).order_by(Event.starts_at.asc()).limit(3).all()
+    event_items = [
+        {
+            "id": e.id,
+            "title": e.title,
+            "description": e.description,
+            "starts_at": e.starts_at,
+            "venue_or_link": e.venue_or_link,
+            "registration_url": e.registration_url,
+        }
+        for e in events
+    ]
+
+    return {
+        "current_phase": 1,
+        "current_week": 1,
+        "next_phase_status": "locked",
+        "next_phase_message": "Your next learning phase will be announced after the evaluation of Phase 1.",
+        "progress": {
+            "percent": progress_percent,
+            "mandatory_total": mandatory_total,
+            "mandatory_approved": mandatory_approved,
+            "total_assigned": len(tasks),
+            "completed": completed_count,
+            "in_progress": in_progress_count,
+            "pending": pending_count,
+        },
+        "stats": {
+            "total_assigned": len(tasks),
+            "completed": completed_count,
+            "in_progress": in_progress_count,
+            "pending": pending_count,
+        },
+        "challenges": challenges_list,
+        "learning_sessions": sessions_data,
+        "badges": badges_data,
+        "tasks": task_items[:5],
+        "enrolled_domains": enrolled_domains_data,
+        "announcements": ann_items,
+        "events": event_items,
+        "team": {
+            "id": sp.team.id if sp and sp.team else None,
+            "name": sp.team.name if sp and sp.team else "Unassigned",
+        } if sp else None,
+    }
+
