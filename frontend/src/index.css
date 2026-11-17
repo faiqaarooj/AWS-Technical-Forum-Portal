@@ -3,62 +3,72 @@
 @import "tailwindcss/utilities";
 
 /* ==========================================================================
-   GLOBAL APPEARANCE DESIGN TOKENS
-   Three-Level Theme: Original | White | Black
+   AWS SBGL COMMUNITY HUB — UNIFIED DESIGN SYSTEM
+   Single consistent light-green & crisp white aesthetic across Admin & Student portals.
    ========================================================================== */
 
-/* ==========================================================================
-   AWS COMMUNITY HUB — WHITE & LIGHT GREEN UNIFIED THEME
-   Single permanent light theme across all portals and workspaces.
-   ========================================================================== */
-
-:root,
-[data-theme="white"],
-[data-theme="original"],
-[data-theme="black"],
-[data-mode="light"],
-[data-mode="dark"],
-[data-mode="mono"] {
+:root {
   --app-bg: #F7FAF8;
   --surface: #FFFFFF;
   --surface-sidebar: #FFFFFF;
   --surface-card: #FFFFFF;
+  --surface-subtle: #FAFCFB;
   --surface-secondary: #E2F2E8;
+  --surface-hover: #F0F7F3;
   --border-color: #E5EBE7;
-  --border-subtle: #E5EBE7;
+  --border-subtle: #EDF1EE;
+  --border-accent: #BFD9C8;
   --text-primary: #172B24;
   --text-secondary: #64756B;
-  --text-muted: #A7B2AA;
+  --text-muted: #8A9A90;
   --color-accent: #2F8052;
   --color-accent-hover: #276B45;
   --color-accent-light: #E2F2E8;
+  --color-accent-text: #2F8052;
   --color-accent-contrast: #FFFFFF;
+  --brand-badge-bg: #172B24;
+  --brand-badge-text: #FFFFFF;
   --input-bg: #FFFFFF;
-  --input-border: #E5EBE7;
+  --input-border: #DCE5DF;
   --input-text: #172B24;
-  --input-placeholder: #A7B2AA;
+  --input-placeholder: #8A9A90;
   --table-header-bg: #F7FAF8;
-  --table-row-hover: #E2F2E8;
+  --table-row-hover: #F2F8F4;
+  --card-shadow: 0 5px 18px rgba(32, 70, 49, 0.03);
+  --overlay-scrim: rgba(23, 43, 36, 0.45);
+
+  /* Semantic Status Pills */
+  --status-success-bg: #E2F2E8;
+  --status-success-text: #276B45;
+  --status-warning-bg: #FEF3C7;
+  --status-warning-text: #B45309;
+  --status-danger-bg: #FEE2E2;
+  --status-danger-text: #B91C1C;
+  --status-neutral-bg: #F1F5F9;
+  --status-neutral-text: #475569;
 
   /* Backward Compatibility Variables */
-  --color-bg-base: #F7FAF8;
-  --color-bg-dark: #F7FAF8;
-  --color-card-base: #FFFFFF;
-  --color-card-dark: #FFFFFF;
-  --color-border: #E5EBE7;
-  --color-border-base: #E5EBE7;
-  --color-text-primary: #172B24;
-  --color-text-secondary: #64756B;
+  --color-bg-base: var(--app-bg);
+  --color-bg-dark: var(--app-bg);
+  --color-card-base: var(--surface-card);
+  --color-card-dark: var(--surface-card);
+  --color-border: var(--border-color);
+  --color-border-base: var(--border-color);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
 }
 
 html, body {
   overflow-x: hidden;
   max-width: 100vw;
   min-height: 100%;
-  background-color: var(--app-bg, #F7FAF8);
-  color: var(--text-primary, #172B24);
-  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  background-color: var(--app-bg);
+  color: var(--text-primary);
+  font-family: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+h1, h2, h3, strong {
+  font-family: 'Manrope', 'DM Sans', system-ui, -apple-system, sans-serif;
 }
 
 /* ==========================================================================
@@ -66,24 +76,24 @@ html, body {
    ========================================================================== */
 
 table thead tr {
-  background-color: #F7FAF8 !important;
-  border-color: #E5EBE7 !important;
-  color: #64756B !important;
+  background-color: var(--table-header-bg) !important;
+  border-color: var(--border-color) !important;
+  color: var(--text-secondary) !important;
 }
 
 table tbody tr {
-  border-color: #E5EBE7 !important;
+  border-color: var(--border-subtle) !important;
 }
 
 table tbody tr:hover {
-  background-color: #E2F2E8 !important;
+  background-color: var(--table-row-hover) !important;
 }
 
 table td {
-  color: #172B24 !important;
+  color: var(--text-primary) !important;
 }
 
-/* Surface & Card Overrides to Standardized White (#FFFFFF) */
+/* Legacy Surface & Card Overrides Mapped to Unified Palette */
 .bg-\[\#1e293b\],
 .bg-\[\#141414\],
 .bg-\[\#1a1a1a\],
@@ -98,7 +108,7 @@ table td {
 .bg-\[\#202020\],
 .bg-\[\#1f1f1f\],
 .bg-\[\#131313\] {
-  background-color: #FFFFFF !important;
+  background-color: var(--surface-card) !important;
 }
 
 .border-\[\#334155\],
@@ -113,10 +123,10 @@ table td {
 .divide-\[\#1f2d48\] > * + *,
 .divide-\[\#222222\] > * + *,
 .divide-\[\#242424\] > * + * {
-  border-color: #E5EBE7 !important;
+  border-color: var(--border-color) !important;
 }
 
-/* Typography Overrides to Standardized Dark Green & Neutral Text */
+/* Typography Overrides Mapped to Unified Palette */
 .text-\[\#f8fafc\],
 .text-\[\#fafafa\],
 .text-\[\#f5f5f5\],
@@ -128,7 +138,7 @@ h3.text-white,
 h4.text-white,
 p.text-white,
 span.text-white:not([class*="bg-"]):not(button):not(.badge-text) {
-  color: #172B24 !important;
+  color: var(--text-primary) !important;
 }
 
 .text-\[\#888888\],
@@ -139,24 +149,24 @@ span.text-white:not([class*="bg-"]):not(button):not(.badge-text) {
 .text-\[\#cbd5e1\],
 .text-\[\#e2e8f0\],
 .text-\[\#666\] {
-  color: #64756B !important;
+  color: var(--text-secondary) !important;
 }
 
 .bg-black\/10,
 .bg-black\/20,
 .bg-black\/30,
 .bg-black\/40 {
-  background-color: #E2F2E8 !important;
+  background-color: var(--surface-secondary) !important;
 }
 
-/* Primary Green & Light Green Accent Overrides */
+/* Accent Overrides Mapped to Unified Palette */
 .text-\[\#f4c453\],
 .text-\[\#7c3aed\],
 .text-amber-400,
 .text-amber-300,
 .text-yellow-400,
 .text-yellow-500 {
-  color: #2F8052 !important;
+  color: var(--color-accent-text) !important;
 }
 
 .border-\[\#f4c453\],
@@ -165,13 +175,13 @@ span.text-white:not([class*="bg-"]):not(button):not(.badge-text) {
 .border-\[\#f4c453\]\/40,
 .border-\[\#f4c453\]\/50,
 .border-\[\#7c3aed\] {
-  border-color: #2F8052 !important;
+  border-color: var(--border-accent) !important;
 }
 
 .bg-\[\#f4c453\],
 .bg-\[\#7c3aed\] {
-  background-color: #2F8052 !important;
-  color: #FFFFFF !important;
+  background-color: var(--color-accent) !important;
+  color: var(--color-accent-contrast) !important;
 }
 
 .bg-\[\#f4c453\]\/10,
@@ -179,9 +189,9 @@ span.text-white:not([class*="bg-"]):not(button):not(.badge-text) {
 .bg-\[\#f4c453\]\/20,
 .bg-\[\#7c3aed\]\/10,
 .bg-\[\#7c3aed\]\/20 {
-  background-color: #E2F2E8 !important;
-  color: #2F8052 !important;
-  border-color: #E5EBE7 !important;
+  background-color: var(--color-accent-light) !important;
+  color: var(--color-accent-text) !important;
+  border-color: var(--border-color) !important;
 }
 
 /* Primary Buttons */
@@ -190,8 +200,8 @@ button.bg-\[\#7c3aed\],
 button.bg-\[var\(--color-accent\)\],
 .btn-primary,
 a.bg-\[var\(--color-accent\)\] {
-  background-color: #2F8052 !important;
-  color: #FFFFFF !important;
+  background-color: var(--color-accent) !important;
+  color: var(--color-accent-contrast) !important;
 }
 
 button.bg-\[\#f4c453\]:hover,
@@ -199,23 +209,23 @@ button.bg-\[\#7c3aed\]:hover,
 button.bg-\[var\(--color-accent\)\]:hover,
 .btn-primary:hover,
 a.bg-\[var\(--color-accent\)\]:hover {
-  background-color: #276B45 !important;
-  color: #FFFFFF !important;
+  background-color: var(--color-accent-hover) !important;
+  color: var(--color-accent-contrast) !important;
 }
 
 .bg-\[var\(--color-accent\)\] span,
 .bg-\[var\(--color-accent\)\] svg {
-  color: #FFFFFF !important;
-  stroke: #FFFFFF !important;
+  color: var(--color-accent-contrast) !important;
+  stroke: var(--color-accent-contrast) !important;
 }
 
 .metric-card.accent {
-  border-color: #c3e6d1 !important;
+  border-color: var(--border-accent) !important;
 }
 
 .metric-card.accent .metric-icon {
-  background: #E2F2E8 !important;
-  color: #2F8052 !important;
+  background: var(--color-accent-light) !important;
+  color: var(--color-accent-text) !important;
 }
 
 /* Custom scrollbars */
@@ -227,16 +237,16 @@ a.bg-\[var\(--color-accent\)\]:hover {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #E5EBE7;
+  background: var(--border-color);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #A7B2AA;
+  background: var(--text-muted);
 }
 
 /* ==========================================================================
-   FIGMA MAKE STUDENT DASHBOARD DESIGN SYSTEM
-   Standardized White & Light Green Visual Theme
+   STUDENT DASHBOARD DESIGN SYSTEM
+   Unified Light Green & Crisp White Visual System
    ========================================================================== */
 
 .welcome {
@@ -246,10 +256,10 @@ a.bg-\[var\(--color-accent\)\]:hover {
   grid-template-columns: 1.25fr 0.9fr;
   overflow: hidden;
   border-radius: 20px;
-  color: #172B24;
-  background: #FFFFFF;
-  border: 1px solid #E5EBE7;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.04);
+  color: #FFFFFF;
+  background: linear-gradient(135deg, #2b1866 0%, #5234b5 54%, #7857e8 100%);
+  border: 1px solid rgba(120, 87, 232, 0.35);
+  box-shadow: 0 14px 36px rgba(45, 27, 105, 0.18);
   margin-bottom: 20px;
 }
 
@@ -264,13 +274,13 @@ a.bg-\[var\(--color-accent\)\]:hover {
   font-size: clamp(26px, 2.8vw, 38px);
   font-weight: 800;
   line-height: 1.15;
-  color: #172B24;
+  color: #FFFFFF !important;
 }
 
 .welcome-copy p {
   font-size: 14px;
   line-height: 1.6;
-  color: #64756B;
+  color: rgba(243, 240, 255, 0.88);
   max-width: 540px;
 }
 
@@ -287,9 +297,10 @@ a.bg-\[var\(--color-accent\)\]:hover {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.02em;
-  background: #E2F2E8;
-  border: 1px solid #E5EBE7;
-  color: #2F8052;
+  background: rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #FFFFFF;
+  backdrop-filter: blur(6px);
 }
 
 .welcome-art {
@@ -300,24 +311,23 @@ a.bg-\[var\(--color-accent\)\]:hover {
 .orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(2px);
   pointer-events: none;
 }
 
 .orb-one {
-  width: 260px;
-  height: 260px;
-  right: -30px;
-  top: -50px;
-  background: radial-gradient(circle, rgba(47, 128, 82, 0.1), transparent 70%);
+  width: 280px;
+  height: 280px;
+  right: -35px;
+  top: -55px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.18), rgba(167, 139, 250, 0.06) 68%, transparent 72%);
 }
 
 .orb-two {
   width: 220px;
   height: 220px;
   right: 120px;
-  bottom: -50px;
-  background: radial-gradient(circle, rgba(226, 242, 232, 0.5), transparent 70%);
+  bottom: -60px;
+  background: radial-gradient(circle, rgba(196, 181, 253, 0.24), rgba(139, 92, 246, 0.06) 65%, transparent 72%);
 }
 
 .student-card {
@@ -329,11 +339,11 @@ a.bg-\[var\(--color-accent\)\]:hover {
   display: flex;
   align-items: center;
   gap: 14px;
-  background: #FFFFFF;
+  background: rgba(255, 255, 255, 0.96);
   color: #172B24;
-  border: 1px solid #E5EBE7;
+  border: 1px solid rgba(255, 255, 255, 0.65);
   border-radius: 18px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 14px 34px rgba(23, 15, 58, 0.24);
   transform: rotate(-2deg);
   transition: transform 0.3s ease;
 }
@@ -347,7 +357,7 @@ a.bg-\[var\(--color-accent\)\]:hover {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #2F8052;
+  color: #5B3CC4;
   font-weight: 700;
 }
 
@@ -369,7 +379,7 @@ a.bg-\[var\(--color-accent\)\]:hover {
   height: 48px;
   border-radius: 12px;
   object-fit: cover;
-  border: 2px solid #c3e6d1;
+  border: 2px solid #ddd6fe;
 }
 
 /* Metric Grid */

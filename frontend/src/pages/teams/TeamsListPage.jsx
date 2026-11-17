@@ -5,6 +5,7 @@ import Button from '../../components/common/Button';
 import Input, { Textarea } from '../../components/common/Input';
 import { Card, CardHeader } from '../../components/common/Card';
 import { Modal, LoadingSpinner, EmptyState } from '../../components/common/StatCard';
+import UserAvatar from '../../components/common/UserAvatar';
 import {
   Layers,
   PlusCircle,
@@ -182,10 +183,19 @@ export const TeamsListPage = () => {
                 <div className="divide-y divide-[#E5EBE7] max-h-60 overflow-y-auto">
                   {teamDetail.members.map((m) => (
                     <div key={m.id} className="py-2.5 flex items-center justify-between text-xs">
-                      <div>
-                        <div className="font-semibold text-[#172B24]">{m.full_name}</div>
-                        <div className="text-[11px] text-[#64756B]">
-                          {m.student_id} • {m.email}
+                      <div className="flex items-center gap-2.5">
+                        <UserAvatar
+                          avatarUrl={m.avatar_url}
+                          name={m.full_name || m.email}
+                          size="sm"
+                          shape="circle"
+                          tone="accent"
+                        />
+                        <div>
+                          <div className="font-semibold text-[#172B24]">{m.full_name}</div>
+                          <div className="text-[11px] text-[#64756B]">
+                            {m.student_id} • {m.email}
+                          </div>
                         </div>
                       </div>
                       <button

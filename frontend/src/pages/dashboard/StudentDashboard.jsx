@@ -2,16 +2,28 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useDomain } from '../../context/DomainContext';
-import { useTheme } from '../../context/ThemeContext';
 import { StudentJourneyView } from '../../components/student/StudentJourneyView';
+import {
+  TaskDocumentPreviewModal,
+  TaskDetailsAndSubmitModal,
+  getStudentTaskStatusMeta,
+} from '../../components/student/StudentTaskModals';
+import {
+  StudentSessionsView,
+  StudentResourcesView,
+  StudentDomainsView,
+  StudentAchievementsView,
+  StudentProfileView,
+  StudentSettingsView,
+} from '../../components/student/StudentWorkspaceViews';
+import TopBar from '../../components/layout/TopBar';
 import {
   dashboardAPI,
   announcementsAPI,
   sessionResourcesAPI,
-  tasksAPI,
-  submissionsAPI,
 } from '../../services/api';
 import { LoadingSpinner } from '../../components/common/StatCard';
+import UserAvatar from '../../components/common/UserAvatar';
 import logoImg from '../../assets/logo.png';
 import {
   Check,
@@ -90,26 +102,10 @@ function StatusPill({ status }) {
 export const StudentDashboard = () => {
   const { user } = useAuth();
   const { currentDomain, domains, selectDomain } = useDomain();
-  const { isWhite, isBlack } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
   const currentTab = searchParams.get('tab') || 'Dashboard';
-
-  // Smoothly route legacy query-param tabs to their dedicated full-featured pages
-  useEffect(() => {
-    if (currentTab === 'Tasks') {
-      navigate('/tasks', { replace: true });
-    } else if (currentTab === 'Submissions') {
-      navigate('/submissions', { replace: true });
-    } else if (currentTab === 'Announcements') {
-      navigate('/announcements', { replace: true });
-    } else if (currentTab === 'Events') {
-      navigate('/events', { replace: true });
-    } else if (currentTab === 'Teams') {
-      navigate('/teams', { replace: true });
-    }
-  }, [currentTab, navigate]);
 
   // State
   const [data, setData] = useState(null);
@@ -118,12 +114,9 @@ export const StudentDashboard = () => {
   const [activeDomainTab, setActiveDomainTab] = useState('');
 
   // Modals
-  const [selectedChallenge, setSelectedChallenge] = useState(null);
-  const [submitMode, setSubmitMode] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [evidenceUrl, setEvidenceUrl] = useState('');
-  const [submissionNotes, setSubmissionNotes] = useState('');
-  const [evidenceFile, setEvidenceFile] = useState(null);
+  const [selectedChallengeId, setSelectedChallengeId] = useState(null);
+  const [challengeModalMode, setChallengeModalMode] = useState('details');
+  const [docPreviewTask, setDocPreviewTask] = useState(null);
 
   const [selectedSession, setSelectedSession] = useState(null);
   const [selectedBadge, setSelectedBadge] = useState(null);
@@ -195,14 +188,16 @@ export const StudentDashboard = () => {
     if (currentDomain?.name) {
       setActiveDomainTab(currentDomain.name);
     } else if (enrolled_domains.length > 0 && !activeDomainTab) {
-      setActiveDomainTab(enrolled_domains[0].name || enrolled_domains[0].domain_name || 'Web Development');
+      setActiveDomainTab(enrolled_domains[0].name || enrolled_domains[0].domain_name || '');
+    } else if (domains.length > 0 && !activeDomainTab) {
+      setActiveDomainTab(domains[0].name || domains[0].domain_name || '');
     }
-  }, [currentDomain, enrolled_domains]);
+  }, [currentDomain, enrolled_domains, domains]);
 
   // Student Profile Context
-  const studentName = user?.profile?.full_name || user?.email?.split('@')[0] || 'Builder';
-  const studentRollNo = user?.profile?.student_id || user?.profile?.roll_number || 'LGU-22-CS-041';
-  const studentAvatar = user?.profile?.avatar_url || 'https://images.unsplash.com/photo-1621960883434-e910537c8052?auto=format&fit=crop&w=180&h=180&q=80';
+  const studentName = user?.profile?.full_name || user?.full_name || 'Student Builder';
+  const studentRollNo = user?.profile?.student_id || user?.profile?.roll_number || null;
+  const studentAvatar = user?.avatar_url || user?.profile?.avatar_url || null;
 
   // Metrics calculation
   const mandatoryChallenges = useMemo(() => {
@@ -260,23 +255,22 @@ export const StudentDashboard = () => {
 
   // Current domain track details
   const activeDomainInfo = useMemo(() => {
-    const matched = (domains || enrolled_domains || []).find(
-      (d) => (d.name || d.domain_name) === activeDomainTab
-    );
-    const domainName = matched?.name || matched?.domain_name || activeDomainTab || 'Web Development';
+    const available = enrolled_domains.length > 0 ? enrolled_domains : domains;
+    const matched =
+      available.find((d) => (d.name || d.domain_name) === activeDomainTab) ||
+      available[0] ||
+      null;
+    const domainName = matched?.name || matched?.domain_name || activeDomainTab || '';
+    if (!domainName) return null;
 
     // Domain accent color and monogram
     let color = '#7357e8';
-    let lead = 'Domain Lead';
     if (domainName.toLowerCase().includes('cloud')) {
       color = '#0284c7';
-      lead = 'Cloud Architecture Lead';
     } else if (domainName.toLowerCase().includes('devops')) {
       color = '#10b981';
-      lead = 'DevOps & SRE Lead';
     } else if (domainName.toLowerCase().includes('web')) {
       color = '#6366f1';
-      lead = 'Full-Stack Web Lead';
     }
 
     const domainChallenges = challenges.filter(
@@ -299,73 +293,13 @@ export const StudentDashboard = () => {
     return {
       name: domainName,
       color,
-      lead,
+      lead: matched?.lead_name || matched?.domain_lead || 'Assigned Lead',
       assigned: assignedCount,
       completed: completedCount,
       monogram,
-      stage: 'Foundation & Initial Evaluation',
+      stage: `Phase ${current_phase} · Week ${current_week}`,
     };
-  }, [activeDomainTab, domains, enrolled_domains, challenges]);
-
-  // Handlers
-  const handleToggleTaskChecklist = async (taskId, itemId, currentCompleted) => {
-    try {
-      await tasksAPI.toggleChecklist(taskId, itemId, !currentCompleted);
-      setData((prev) => {
-        if (!prev) return prev;
-        const updated = (prev.challenges || []).map((ch) => {
-          if (ch.id !== taskId) return ch;
-          const updatedChecklist = (ch.checklist || []).map((item) =>
-            item.id === itemId ? { ...item, completed: !currentCompleted } : item
-          );
-          return { ...ch, checklist: updatedChecklist };
-        });
-        return { ...prev, challenges: updated };
-      });
-      setSelectedChallenge((prev) => {
-        if (!prev || prev.id !== taskId) return prev;
-        const updatedChecklist = (prev.checklist || []).map((item) =>
-          item.id === itemId ? { ...item, completed: !currentCompleted } : item
-        );
-        return { ...prev, checklist: updatedChecklist };
-      });
-      toast.success(!currentCompleted ? 'Milestone marked complete!' : 'Milestone marked pending');
-    } catch {
-      toast.error('Failed to update milestone');
-    }
-  };
-
-  const handleSubmitWork = async (e) => {
-    e.preventDefault();
-    if (!selectedChallenge) return;
-    if (!evidenceUrl && !evidenceFile && !submissionNotes) {
-      toast.error('Please provide evidence URL, file, or implementation notes');
-      return;
-    }
-
-    try {
-      setSubmitting(true);
-      const formData = new FormData();
-      formData.append('task_id', selectedChallenge.id);
-      if (evidenceUrl) formData.append('link', evidenceUrl);
-      if (submissionNotes) formData.append('note', submissionNotes);
-      if (evidenceFile) formData.append('files', evidenceFile);
-
-      await submissionsAPI.submitWork(formData);
-      toast.success('Evidence submitted for Domain Lead evaluation!');
-      setSelectedChallenge(null);
-      setSubmitMode(false);
-      setEvidenceUrl('');
-      setSubmissionNotes('');
-      setEvidenceFile(null);
-      fetchDashboardData();
-    } catch (err) {
-      const msg = err.response?.data?.detail || 'Failed to submit evidence';
-      toast.error(msg);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  }, [activeDomainTab, domains, enrolled_domains, challenges, current_phase, current_week]);
 
   if (loading) {
     return (
@@ -375,63 +309,112 @@ export const StudentDashboard = () => {
     );
   }
 
-  if (currentTab === 'Journey') {
-    return (
-      <StudentJourneyView
-        currentDomain={currentDomain}
-        enrolledDomains={enrolled_domains.length > 0 ? enrolled_domains : domains}
-        onSelectDomain={selectDomain}
-      />
-    );
-  }
+  const effectiveDomains = enrolled_domains.length > 0 ? enrolled_domains : domains;
 
-  // Sessions for Week 1 (ensure 2 cards)
-  const session1 = learning_sessions.find((s) => s.session_number === 1) || learning_sessions[0] || null;
-  const session2 = learning_sessions.find((s) => s.session_number === 2) || learning_sessions[1] || null;
+  const TAB_TITLES = {
+    Dashboard: 'Dashboard',
+    Journey: 'My Learning Journey',
+    Sessions: 'Learning Sessions',
+    Resources: 'Learning Resources',
+    Domains: 'My Domains',
+    Achievements: 'My Achievements',
+    Profile: 'My Profile',
+    Settings: 'Settings',
+  };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
-      {/* 1. WELCOME HERO SECTION */}
-      <section className="welcome">
-        <div className="welcome-copy">
-          <div className="flex items-center gap-2 mb-2">
-            <span className="welcome-meta span text-[11px] font-bold py-1 px-3 bg-white/10 rounded-full border border-white/20">
-              Phase {current_phase} · Week {current_week}
-            </span>
-            <div className="w-5 h-5 rounded-md bg-emerald-500/20 border border-emerald-500/40 p-0.5 flex items-center justify-center">
-              <img src={logoImg} alt="Logo" className="w-full h-full object-contain" />
-            </div>
-          </div>
-          <h1>Welcome back, {studentName}</h1>
-          <p>
-            {metrics.approved > 0
-              ? `${metrics.approved} of your mandatory challenges are approved! `
-              : 'Welcome to your community learning workspace. '}
-            {metrics.changes > 0
-              ? `${metrics.changes} challenge needs your attention with revisions. `
-              : ''}
-            {metrics.review > 0
-              ? `${metrics.review} submission is currently under review by your Domain Lead.`
-              : 'Complete your assigned practical challenges to earn Phase 1 completion.'}
-          </p>
-          <div className="welcome-meta">
-            <span>{studentRollNo}</span>
-            <span>Foundation & Initial Evaluation</span>
-          </div>
-        </div>
+    <div className="flex-1 flex flex-col min-h-screen bg-[var(--app-bg)]">
+      <TopBar
+        title={TAB_TITLES[currentTab] || 'Student Workspace'}
+        breadcrumb={`Student Portal / ${TAB_TITLES[currentTab] || currentTab}`}
+      />
 
-        <div className="welcome-art">
+      <div className="p-4 sm:p-6 lg:p-8 flex-1">
+        {currentTab === 'Journey' ? (
+          <StudentJourneyView
+            currentDomain={currentDomain}
+            enrolledDomains={effectiveDomains}
+            onSelectDomain={selectDomain}
+          />
+        ) : currentTab === 'Sessions' ? (
+          <StudentSessionsView
+            currentDomain={currentDomain}
+            enrolledDomains={effectiveDomains}
+            onOpenDocument={handleOpenDocument}
+            onDownloadDocument={handleDownloadDocument}
+          />
+        ) : currentTab === 'Resources' ? (
+          <StudentResourcesView
+            currentDomain={currentDomain}
+            enrolledDomains={effectiveDomains}
+            onOpenDocument={handleOpenDocument}
+            onDownloadDocument={handleDownloadDocument}
+          />
+        ) : currentTab === 'Domains' ? (
+          <StudentDomainsView
+            currentDomain={currentDomain}
+            enrolledDomains={effectiveDomains}
+            onSelectDomain={selectDomain}
+          />
+        ) : currentTab === 'Achievements' ? (
+          <StudentAchievementsView
+            currentDomain={currentDomain}
+            enrolledDomains={effectiveDomains}
+            dashboardBadges={badges}
+          />
+        ) : currentTab === 'Profile' ? (
+          <StudentProfileView enrolledDomains={effectiveDomains} />
+        ) : currentTab === 'Settings' ? (
+          <StudentSettingsView />
+        ) : (
+          <div className="space-y-6 max-w-7xl mx-auto pb-12">
+            {/* 1. ROYAL PURPLE GRADIENT WELCOME HERO SECTION */}
+            <section className="welcome">
+              <div className="welcome-copy">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="text-[11px] font-bold py-1 px-3 bg-white/15 text-white rounded-full border border-white/25 backdrop-blur-xs">
+                    Phase {current_phase} · Week {current_week}
+                  </span>
+                  <div className="w-6 h-6 rounded-lg bg-white/15 border border-white/25 p-1 flex items-center justify-center">
+                    <img src={logoImg} alt="Logo" className="w-full h-full object-contain" />
+                  </div>
+                </div>
+                <h1>Welcome back, {studentName}</h1>
+                <p>
+                  {metrics.approved > 0
+                    ? `${metrics.approved} of your mandatory challenges are approved! `
+                    : 'Welcome to your community learning workspace. '}
+                  {metrics.changes > 0
+                    ? `${metrics.changes} challenge needs your attention with revisions. `
+                    : ''}
+                  {metrics.review > 0
+                    ? `${metrics.review} submission is currently under review by your Domain Lead.`
+                    : 'Complete your assigned practical challenges to earn Phase 1 completion.'}
+                </p>
+                <div className="welcome-meta">
+                  {studentRollNo && <span>{studentRollNo}</span>}
+                  <span>Phase {current_phase} · Week {current_week}</span>
+                </div>
+              </div>
+
+              <div className="welcome-art">
           <div className="orb orb-one" />
           <div className="orb orb-two" />
           <div className="student-card">
-            <img src={studentAvatar} alt={studentName} />
+            <UserAvatar
+              avatarUrl={studentAvatar}
+              name={studentName}
+              size="lg"
+              shape="rounded"
+              tone="accent"
+            />
             <div>
               <small>Verified Student</small>
               <strong>{studentName}</strong>
               <span>
-                {enrolled_domains.length > 0
-                  ? enrolled_domains.map((d) => d.name || d.domain_name).join(' · ')
-                  : 'Web Development · Cloud Computing'}
+                {effectiveDomains.length > 0
+                  ? effectiveDomains.map((d) => d.name || d.domain_name).join(' · ')
+                  : 'No track assigned yet'}
               </span>
             </div>
           </div>
@@ -570,105 +553,81 @@ export const StudentDashboard = () => {
             </div>
           </section>
 
-          {/* Actionable Challenges Card */}
+          {/* Actionable Challenges Card — Clean Minimal Rows (Click to Open Details, Document & Submit) */}
           <section className="journey-card">
-            <div className="section-title">
-              <div>
-                <span className="eyebrow">Practical work</span>
-                <h2>Challenges requiring action</h2>
-              </div>
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
+              <h2 className="text-lg font-extrabold tracking-tight text-[var(--text-primary)]">
+                Challenges requiring action
+              </h2>
               <button
-                className="text-button"
+                type="button"
+                className="text-xs font-bold text-[var(--color-accent-text)] hover:text-[var(--color-accent-hover)] transition-colors cursor-pointer"
                 onClick={() => navigate('/tasks')}
               >
-                View all <ArrowRight className="w-3.5 h-3.5" />
+                View all challenges
               </button>
             </div>
 
-            <div className="challenge-list">
-              {challenges.length === 0 ? (
-                <div className="py-8 text-center">
-                  <div className="w-12 h-12 rounded-full bg-slate-500/10 border border-slate-500/20 text-slate-400 flex items-center justify-center mx-auto mb-3">
-                    <FileText className="w-6 h-6" />
-                  </div>
-                  <h4 className="font-bold text-sm text-[var(--text-primary)]">No practical challenges assigned</h4>
-                  <p className="text-xs text-[var(--text-secondary)] mt-1">
-                    No tasks are currently published for this technical track. Check back soon!
-                  </p>
+            {challenges.length === 0 ? (
+              <div className="py-8 text-center">
+                <div className="w-12 h-12 rounded-full bg-slate-500/10 border border-slate-500/20 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                  <FileText className="w-6 h-6" />
                 </div>
-              ) : actionableChallenges.length === 0 ? (
-                <div className="py-8 text-center">
-                  <div className="w-12 h-12 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-3">
-                    <CheckCircle2 className="w-6 h-6" />
-                  </div>
-                  <h4 className="font-bold text-sm text-[var(--text-primary)]">All mandatory tasks approved!</h4>
-                  <p className="text-xs text-[var(--text-secondary)] mt-1">
-                    You have satisfied all current practical requirements. Great job!
-                  </p>
+                <h4 className="font-bold text-sm text-[var(--text-primary)]">No practical challenges assigned</h4>
+                <p className="text-xs text-[var(--text-secondary)] mt-1">
+                  No tasks are currently published for this technical track. Check back soon!
+                </p>
+              </div>
+            ) : actionableChallenges.length === 0 ? (
+              <div className="py-8 text-center">
+                <div className="w-12 h-12 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-3">
+                  <CheckCircle2 className="w-6 h-6" />
                 </div>
-              ) : (
-                actionableChallenges.map((item) => {
-                  const decision = item.submission?.review?.decision;
-                  const status =
-                    decision === 'changes_requested' || decision === 'revision_required'
-                      ? 'Changes Requested'
-                      : decision === 'rejected'
-                        ? 'Rejected'
-                        : decision === 'approved'
-                          ? 'Approved'
-                          : item.submission
-                            ? 'Under Review'
-                            : item.status === 'in_progress'
-                              ? 'In Progress'
-                              : item.status === 'not_started'
-                                ? 'Not Started'
-                                : item.status || 'Not Started';
+                <h4 className="font-bold text-sm text-[var(--text-primary)]">All mandatory tasks approved!</h4>
+                <p className="text-xs text-[var(--text-secondary)] mt-1">
+                  You have satisfied all current practical requirements. Great job!
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {actionableChallenges.map((item) => {
+                  const statusMeta = getStudentTaskStatusMeta(item);
 
                   return (
                     <button
                       key={item.id}
-                      className="challenge-row"
+                      type="button"
                       onClick={() => {
-                        setSelectedChallenge(item);
-                        setSubmitMode(false);
+                        setSelectedChallengeId(item.id);
+                        setChallengeModalMode('details');
                       }}
+                      className="w-full py-4 px-2 -mx-2 rounded-xl flex items-center justify-between gap-4 text-left hover:bg-[var(--surface-hover)]/70 transition-colors cursor-pointer"
                     >
-                      <span className="challenge-icon">
-                        <FileText className="w-4 h-4" />
-                      </span>
-                      <span className="challenge-main">
-                        <small className="flex items-center gap-1.5 flex-wrap">
-                          <span>{item.domain_name || item.domain || 'Core'} · {item.is_mandatory ? 'Mandatory' : 'Optional'}</span>
-                          {item.submission_format && (
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-500/15 text-purple-400 border border-purple-500/30 font-medium">
-                              {item.submission_format.replace('_', ' ')}
-                            </span>
-                          )}
-                          {item.related_resource && (
-                            <span
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenDocument({ id: item.session_id }, item.related_resource);
-                              }}
-                              className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 font-medium hover:underline flex items-center gap-0.5"
-                            >
-                              <FileText className="w-2.5 h-2.5" />
-                              Doc: {item.related_resource.title}
-                            </span>
-                          )}
-                        </small>
-                        <strong>{item.title}</strong>
-                        <span>
-                          {item.deadline ? `Deadline: ${new Date(item.deadline).toLocaleDateString()}` : 'Week 1 submission window'}
+                      <div className="flex items-center gap-4 min-w-0">
+                        <span className="w-11 h-11 rounded-2xl bg-[var(--color-accent-light)] text-[var(--color-accent-text)] flex items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4" />
                         </span>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)] truncate">
+                            {(item.domain_name || item.domain || 'Core').toUpperCase()} ·{' '}
+                            {item.is_mandatory !== false ? 'MANDATORY' : 'OPTIONAL'}
+                          </p>
+                          <h4 className="text-[15px] font-extrabold text-[var(--text-primary)] mt-0.5 truncate">
+                            {item.title}
+                          </h4>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold shrink-0 ${statusMeta.badgeClass}`}
+                      >
+                        {statusMeta.label}
                       </span>
-                      <StatusPill status={status} />
-                      <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
                     </button>
                   );
-                })
-              )}
-            </div>
+                })}
+              </div>
+            )}
           </section>
         </div>
 
@@ -683,118 +642,123 @@ export const StudentDashboard = () => {
               </div>
               <button
                 className="text-button"
-                onClick={() => navigate('/dashboard?tab=Journey')}
+                onClick={() => navigate('/dashboard?tab=Domains')}
               >
                 Manage view
               </button>
             </div>
 
-            {/* Domain Tabs */}
-            <div className="domain-tabs">
-              {(domains.length > 0 ? domains : [{ name: 'Web Development' }, { name: 'Cloud Computing' }]).map((item) => {
-                const name = item.name || item.domain_name;
-                const short = name.replace(' Development', '').replace(' Computing', '');
-                return (
-                  <button
-                    key={name}
-                    className={activeDomainTab === name ? 'active' : ''}
-                    onClick={() => {
-                      setActiveDomainTab(name);
-                      if (selectDomain && item.id) selectDomain(item);
-                    }}
-                  >
-                    {short}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Domain Tabs & Feature Card */}
+            {effectiveDomains.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                No enrolled domains yet. Contact your administrator for track assignment.
+              </div>
+            ) : (
+              <>
+                <div className="domain-tabs">
+                  {effectiveDomains.map((item) => {
+                    const name = item.name || item.domain_name;
+                    const short = name.replace(' Development', '').replace(' Computing', '');
+                    return (
+                      <button
+                        key={item.id || name}
+                        className={activeDomainInfo?.name === name ? 'active' : ''}
+                        onClick={() => {
+                          setActiveDomainTab(name);
+                          if (selectDomain && item.id) selectDomain(item);
+                        }}
+                      >
+                        {short}
+                      </button>
+                    );
+                  })}
+                </div>
 
-            {/* Domain Feature Card */}
-            <div
-              className="domain-feature"
-              style={{
-                background: `linear-gradient(135deg, ${activeDomainInfo.color}, #1e293b)`,
-              }}
-            >
-              <div className="domain-monogram">
-                {activeDomainInfo.monogram}
-              </div>
-              <div>
-                <small>Current stage</small>
-                <h3>{activeDomainInfo.name}</h3>
-                <p>{activeDomainInfo.stage}</p>
-              </div>
-            </div>
+                {activeDomainInfo && (
+                  <>
+                    {/* Domain Feature Card */}
+                    <div
+                      className="domain-feature"
+                      style={{
+                        background: `linear-gradient(135deg, ${activeDomainInfo.color}, #1e293b)`,
+                      }}
+                    >
+                      <div className="domain-monogram">
+                        {activeDomainInfo.monogram}
+                      </div>
+                      <div>
+                        <small>Current stage</small>
+                        <h3>{activeDomainInfo.name}</h3>
+                        <p>{activeDomainInfo.stage}</p>
+                      </div>
+                    </div>
 
-            {/* Domain Stats */}
-            <div className="domain-stats">
-              <div>
-                <strong>{activeDomainInfo.lead}</strong>
-                <span>Domain Lead</span>
-              </div>
-              <div>
-                <strong>{activeDomainInfo.assigned}</strong>
-                <span>Assigned</span>
-              </div>
-              <div>
-                <strong>{activeDomainInfo.completed}</strong>
-                <span>Approved</span>
-              </div>
-            </div>
+                    {/* Domain Stats */}
+                    <div className="domain-stats">
+                      <div>
+                        <strong>{activeDomainInfo.lead}</strong>
+                        <span>Domain Lead</span>
+                      </div>
+                      <div>
+                        <strong>{activeDomainInfo.assigned}</strong>
+                        <span>Assigned</span>
+                      </div>
+                      <div>
+                        <strong>{activeDomainInfo.completed}</strong>
+                        <span>Approved</span>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
           </section>
 
-          {/* Week 1 Learning Sessions Card */}
+          {/* Learning Sessions Card */}
           <section className="journey-card">
             <div className="section-title">
               <div>
-                <span className="eyebrow">Week 1</span>
+                <span className="eyebrow">Week {current_week}</span>
                 <h2>Learning sessions</h2>
               </div>
               <button
                 className="text-button"
-                onClick={() => navigate('/dashboard?tab=Journey')}
+                onClick={() => navigate('/dashboard?tab=Sessions')}
               >
                 All sessions
               </button>
             </div>
 
-            <div className="divide-y divide-[var(--border-color)]">
-              {/* Session 01 */}
-              <button
-                className="session-row"
-                onClick={() => setSelectedSession(session1 || { session_number: 1 })}
-              >
-                <span className="session-number">01</span>
-                <span>
-                  <small>{session1?.title || 'Session 01 · Orientation & Track Setup'}</small>
-                  <strong>{session1?.title || 'AWS Foundations & Cloud Architecture'}</strong>
-                  <em>
-                    {session1?.session_date
-                      ? new Date(session1.session_date).toLocaleString()
-                      : 'Completed session'}
-                  </em>
-                </span>
-                <StatusPill status={session1?.completed ? 'Completed' : 'Completed'} />
-              </button>
-
-              {/* Session 02 */}
-              <button
-                className="session-row"
-                onClick={() => setSelectedSession(session2 || { session_number: 2 })}
-              >
-                <span className="session-number">02</span>
-                <span>
-                  <small>{session2?.title || 'Session 02 · Practical Implementation'}</small>
-                  <strong>{session2?.title || 'Hands-on Building & Evidence Evaluation'}</strong>
-                  <em>
-                    {session2?.session_date
-                      ? new Date(session2.session_date).toLocaleString()
-                      : 'Upcoming scheduled session'}
-                  </em>
-                </span>
-                <StatusPill status={session2?.completed ? 'Completed' : 'Upcoming'} />
-              </button>
-            </div>
+            {learning_sessions.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                No learning sessions scheduled yet for this track.
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-color)]">
+                {learning_sessions.slice(0, 4).map((sess, idx) => {
+                  const num = String(sess.session_number || idx + 1).padStart(2, '0');
+                  return (
+                    <button
+                      key={sess.id || idx}
+                      className="session-row"
+                      onClick={() => setSelectedSession(sess)}
+                    >
+                      <span className="session-number">{num}</span>
+                      <span>
+                        <small>Session {num}</small>
+                        <strong>{sess.title}</strong>
+                        <em>
+                          {sess.session_date
+                            ? new Date(sess.session_date).toLocaleString()
+                            : 'Date to be scheduled'}
+                        </em>
+                      </span>
+                      <StatusPill status={sess.completed ? 'Completed' : 'Upcoming'} />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </section>
 
           {/* Pinned Announcement Card */}
@@ -803,278 +767,41 @@ export const StudentDashboard = () => {
               <span className="pin-label">Pinned announcement</span>
               <h3>{announcements[0].title}</h3>
               <p className="line-clamp-2">
-                {announcements[0].content || announcements[0].description}
+                {announcements[0].body || announcements[0].content || announcements[0].description}
               </p>
-              <button
-                className="text-button text-xs"
-                onClick={() => setSelectedAnnouncement(announcements[0])}
-              >
-                Read full announcement <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <div className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] min-w-0">
+                  <UserAvatar
+                    avatarUrl={announcements[0].author_avatar_url}
+                    name={announcements[0].author_name || 'Community Admin'}
+                    size="xs"
+                    shape="circle"
+                    tone="brand"
+                  />
+                  <span className="truncate font-semibold text-[var(--text-primary)]">
+                    Posted by: {announcements[0].author_name || 'Community Admin'}
+                  </span>
+                </div>
+                <button
+                  className="text-button text-xs shrink-0"
+                  onClick={() => setSelectedAnnouncement(announcements[0])}
+                >
+                  Read full announcement <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </section>
           )}
         </div>
+      </div>
+          </div>
+        )}
       </div>
 
       {/* ======================================================================
           INTERACTIVE MODALS
           ====================================================================== */}
 
-      {/* 1. Challenge Detail & Submission Modal */}
-      {selectedChallenge && (
-        <div className="figma-modal-layer">
-          <div
-            className="figma-modal-scrim"
-            onClick={() => {
-              setSelectedChallenge(null);
-              setSubmitMode(false);
-            }}
-          />
-          <div className="figma-modal">
-            <button
-              className="figma-modal-close"
-              onClick={() => {
-                setSelectedChallenge(null);
-                setSubmitMode(false);
-              }}
-            >
-              <X className="w-4 h-4" />
-            </button>
-
-            {!submitMode ? (
-              <>
-                <div className="modal-heading">
-                  <div>
-                    <span className="eyebrow">
-                      {selectedChallenge.is_mandatory || selectedChallenge.mandatory
-                        ? 'Mandatory challenge'
-                        : 'Optional challenge'}
-                    </span>
-                    <h2 className="text-xl font-extrabold mt-1">{selectedChallenge.title}</h2>
-                  </div>
-                  <StatusPill
-                    status={
-                      selectedChallenge.submission?.review?.decision === 'changes_requested'
-                        ? 'Changes Requested'
-                        : selectedChallenge.submission?.review?.decision === 'approved'
-                          ? 'Approved'
-                          : selectedChallenge.submission
-                            ? 'Under Review'
-                            : selectedChallenge.status || 'Not Started'
-                    }
-                  />
-                </div>
-
-                <p className="text-sm text-[var(--text-secondary)] leading-relaxed mt-2">
-                  {selectedChallenge.description}
-                </p>
-
-                <div className="detail-grid">
-                  <div>
-                    <small>Assigned domain</small>
-                    <strong>{selectedChallenge.domain_name || selectedChallenge.domain || 'All Tracks'}</strong>
-                  </div>
-                  <div>
-                    <small>Difficulty</small>
-                    <strong className="capitalize">{selectedChallenge.difficulty || 'Intermediate'}</strong>
-                  </div>
-                  <div>
-                    <small>Submission deadline</small>
-                    <strong>
-                      {selectedChallenge.deadline
-                        ? new Date(selectedChallenge.deadline).toLocaleDateString()
-                        : 'Week 1 Evaluation Window'}
-                    </strong>
-                  </div>
-                  <div>
-                    <small>Completion impact</small>
-                    <strong>
-                      {selectedChallenge.is_mandatory || selectedChallenge.mandatory
-                        ? 'Required for Week 1'
-                        : 'Does not block completion'}
-                    </strong>
-                  </div>
-                  {selectedChallenge.submission_format && (
-                    <div>
-                      <small>Submission format</small>
-                      <strong className="capitalize">{selectedChallenge.submission_format.replace('_', ' ')}</strong>
-                    </div>
-                  )}
-                </div>
-
-                {/* Related Learning Document */}
-                {selectedChallenge.related_resource && (
-                  <div className="p-3.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 flex items-center justify-between gap-3 mt-4">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
-                        <FileText className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[10px] uppercase font-bold text-indigo-400 block tracking-wider">
-                          Source Reference Document
-                        </span>
-                        <span className="text-xs font-bold text-[var(--text-primary)] truncate block">
-                          {selectedChallenge.related_resource.title}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenDocument({ id: selectedChallenge.session_id }, selectedChallenge.related_resource)}
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1 shrink-0 shadow-sm transition-colors"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Preview Doc</span>
-                    </button>
-                  </div>
-                )}
-
-                {/* Review Feedback if changes were requested */}
-                {selectedChallenge.submission?.review?.comments && (
-                  <div className="feedback-box">
-                    <span className="text-xs font-bold uppercase tracking-wider text-amber-400 block mb-1">
-                      Domain Lead Evaluation Feedback
-                    </span>
-                    <p>{selectedChallenge.submission.review.comments}</p>
-                  </div>
-                )}
-
-                {/* Checklist Milestones */}
-                {selectedChallenge.checklist && selectedChallenge.checklist.length > 0 && (
-                  <div className="mt-4 mb-6">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2">
-                      Required Deliverables & Milestones
-                    </h4>
-                    <div className="space-y-2">
-                      {selectedChallenge.checklist.map((item) => (
-                        <label
-                          key={item.id}
-                          className="flex items-center gap-3 p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-secondary)] cursor-pointer hover:border-[var(--color-accent)] transition-colors"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={!!item.completed}
-                            onChange={() => handleToggleTaskChecklist(selectedChallenge.id, item.id, item.completed)}
-                            className="rounded border-[var(--border-color)] text-[var(--color-accent)] focus:ring-[var(--color-accent)]"
-                          />
-                          <span className={`text-xs font-medium ${item.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'}`}>
-                            {item.text || item.title}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex items-center justify-end gap-3 pt-4 border-t border-[var(--border-color)]">
-                  <button
-                    className="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-color)]"
-                    onClick={() => setSelectedChallenge(null)}
-                  >
-                    Close
-                  </button>
-                  {selectedChallenge.submission?.review?.decision !== 'approved' && (
-                    <button
-                      className="px-5 py-2 rounded-xl text-xs font-bold bg-[#2F8052] text-white hover:bg-[#276B45] shadow-xs flex items-center gap-2"
-                      onClick={() => setSubmitMode(true)}
-                    >
-                      {selectedChallenge.submission?.review?.decision === 'changes_requested'
-                        ? 'Resubmit Work'
-                        : 'Submit Work'}
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </>
-            ) : (
-              <form onSubmit={handleSubmitWork} className="space-y-4">
-                <div>
-                  <span className="eyebrow">
-                    {selectedChallenge.submission?.review?.decision === 'changes_requested'
-                      ? 'Resubmission'
-                      : 'New submission'}
-                  </span>
-                  <h2 className="text-xl font-extrabold mt-1">Submit practical work</h2>
-                  <p className="text-xs text-[var(--text-secondary)] mt-1">
-                    Add the evidence your Domain Lead needs to evaluate {selectedChallenge.title}.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
-                    Evidence or Repository Link
-                  </label>
-                  <input
-                    type="url"
-                    value={evidenceUrl}
-                    onChange={(e) => setEvidenceUrl(e.target.value)}
-                    placeholder="https://github.com/... or cloud deployed link"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--input-bg)] text-[var(--text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
-                    Implementation Notes
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={submissionNotes}
-                    onChange={(e) => setSubmissionNotes(e.target.value)}
-                    placeholder="Summarize your work, key decisions, and testing steps..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--input-bg)] text-[var(--text-primary)] text-xs focus:outline-none focus:border-[var(--color-accent)]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1">
-                    Attach Supporting File (Optional)
-                  </label>
-                  <label className="border-2 border-dashed border-[var(--border-color)] hover:border-[var(--color-accent)] rounded-xl p-4 flex flex-col items-center justify-center cursor-pointer transition-colors bg-[var(--surface-secondary)] text-center">
-                    <UploadCloud className="w-6 h-6 text-[var(--text-muted)] mb-1" />
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      {evidenceFile ? evidenceFile.name : 'Click to upload proof (PDF, ZIP, PNG)'}
-                    </span>
-                    <span className="text-[10px] text-[var(--text-muted)] mt-0.5">Maximum file size 25MB</span>
-                    <input
-                      type="file"
-                      className="hidden"
-                      onChange={(e) => setEvidenceFile(e.target.files?.[0] || null)}
-                    />
-                  </label>
-                </div>
-
-                <div className="p-3 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-300 flex items-start gap-2.5">
-                  <Lock className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    Submitting sends this work directly to your Domain Lead. Students cannot approve their own work.
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-end gap-3 pt-3 border-t border-[var(--border-color)]">
-                  <button
-                    type="button"
-                    className="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-color)]"
-                    onClick={() => setSubmitMode(false)}
-                    disabled={submitting}
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-xl text-xs font-bold bg-[#2F8052] text-white hover:bg-[#276B45] shadow-xs disabled:opacity-50 flex items-center gap-2"
-                    disabled={submitting}
-                  >
-                    {submitting ? 'Sending...' : 'Send for evaluation'}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 2. Session Detail Modal */}
+      {/* 1. Session Detail Modal */}
       {selectedSession && (
         <div className="figma-modal-layer">
           <div className="figma-modal-scrim" onClick={() => setSelectedSession(null)} />
@@ -1085,7 +812,9 @@ export const StudentDashboard = () => {
 
             <div className="modal-heading">
               <div>
-                <span className="eyebrow">Week 1 · Session 0{selectedSession.session_number || 1}</span>
+                <span className="eyebrow">
+                  Week {selectedSession.week_number || current_week} · Session {String(selectedSession.session_number || 1).padStart(2, '0')}
+                </span>
                 <h2 className="text-xl font-extrabold mt-1">
                   {selectedSession.title || 'Learning Session Details'}
                 </h2>
@@ -1093,31 +822,32 @@ export const StudentDashboard = () => {
               <StatusPill status={selectedSession.completed ? 'Completed' : 'Upcoming'} />
             </div>
 
-            <p className="text-sm text-[var(--text-secondary)] leading-relaxed mt-2">
-              {selectedSession.description ||
-                'Two core learning sessions, practical challenge specifications, and Domain Lead evaluations form the complete Week 1 curriculum.'}
-            </p>
+            {selectedSession.description && (
+              <p className="text-sm text-[var(--text-secondary)] leading-relaxed mt-2">
+                {selectedSession.description}
+              </p>
+            )}
 
             <div className="detail-grid">
               <div>
                 <small>Learning period</small>
-                <strong>Phase 1 · Week 1</strong>
+                <strong>Phase {selectedSession.phase_number || current_phase} · Week {selectedSession.week_number || current_week}</strong>
               </div>
               <div>
                 <small>Date and time</small>
                 <strong>
                   {selectedSession.session_date
                     ? new Date(selectedSession.session_date).toLocaleString()
-                    : 'Week 1 schedule'}
+                    : 'Date to be scheduled'}
                 </strong>
               </div>
               <div>
                 <small>Meeting Location</small>
-                <strong>{selectedSession.meeting_url ? 'Virtual Meeting' : 'Campus Lab / Discord'}</strong>
+                <strong>{selectedSession.meeting_url ? 'Virtual Meeting' : 'To be announced'}</strong>
               </div>
               <div>
                 <small>Session status</small>
-                <strong className="capitalize">{selectedSession.status || 'Active'}</strong>
+                <strong className="capitalize">{selectedSession.status || (selectedSession.completed ? 'Completed' : 'Upcoming')}</strong>
               </div>
             </div>
 
@@ -1374,14 +1104,27 @@ export const StudentDashboard = () => {
             <h2 className="text-xl font-extrabold mt-1 text-[var(--text-primary)]">
               {selectedAnnouncement.title}
             </h2>
-            <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] mt-1 mb-4">
-              <span>{selectedAnnouncement.created_at ? new Date(selectedAnnouncement.created_at).toLocaleDateString() : 'Active Announcement'}</span>
+            <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] mt-2 mb-4">
+              <UserAvatar
+                avatarUrl={selectedAnnouncement.author_avatar_url}
+                name={selectedAnnouncement.author_name || 'Community Admin'}
+                size="xs"
+                shape="circle"
+                tone="brand"
+              />
+              <span className="font-semibold text-[var(--text-primary)]">
+                Posted by: {selectedAnnouncement.author_name || 'Community Admin'}
+              </span>
               <span>·</span>
-              <span>By {selectedAnnouncement.author_name || 'AWS Community Leads'}</span>
+              <span>
+                {selectedAnnouncement.published_at || selectedAnnouncement.created_at
+                  ? new Date(selectedAnnouncement.published_at || selectedAnnouncement.created_at).toLocaleDateString()
+                  : 'Active Announcement'}
+              </span>
             </div>
 
             <p className="text-sm text-[var(--text-secondary)] leading-relaxed whitespace-pre-wrap">
-              {selectedAnnouncement.content || selectedAnnouncement.description}
+              {selectedAnnouncement.body || selectedAnnouncement.content || selectedAnnouncement.description}
             </p>
 
             <div className="flex justify-end pt-4 mt-6 border-t border-[var(--border-color)]">
@@ -1394,6 +1137,28 @@ export const StudentDashboard = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Unified Task Details / Submission Modal & Authorized Document Preview Modal */}
+      {selectedChallengeId && (() => {
+        const activeTask = challenges.find((c) => c.id === selectedChallengeId);
+        return activeTask ? (
+          <TaskDetailsAndSubmitModal
+            task={activeTask}
+            initialMode={challengeModalMode}
+            onClose={() => setSelectedChallengeId(null)}
+            onOpenDocument={(t) => setDocPreviewTask(t)}
+            onToggleChecklist={handleToggleTaskChecklist}
+            onSubmitted={fetchDashboardData}
+          />
+        ) : null;
+      })()}
+
+      {docPreviewTask && (
+        <TaskDocumentPreviewModal
+          task={docPreviewTask}
+          onClose={() => setDocPreviewTask(null)}
+        />
       )}
     </div>
   );

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.announcement import Announcement
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.announcement import AnnouncementCreate, AnnouncementUpdate, AnnouncementResponse
 from app.middleware.auth import require_admin, get_current_user
 
@@ -23,11 +23,7 @@ def list_announcements(
     announcements = db.query(Announcement).order_by(Announcement.published_at.desc()).all()
     res = []
     for a in announcements:
-        author_name = "Admin"
-        if a.creator and a.creator.student_profile:
-            author_name = a.creator.student_profile.full_name
-        elif a.creator:
-            author_name = a.creator.email
+        author_name = a.creator.display_name if a.creator else "Community Admin"
 
         res.append({
             "id": a.id,
@@ -35,8 +31,9 @@ def list_announcements(
             "body": a.body,
             "audience": a.audience,
             "published_at": a.published_at,
-            "created_by": a.created_by,
+            "created_by": a.created_by if current_user.role in (UserRole.admin, UserRole.super_admin) else None,
             "author_name": author_name,
+            "author_avatar_url": a.creator.avatar_url if a.creator else None,
             "created_at": a.created_at,
         })
     return res

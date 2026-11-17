@@ -10,6 +10,12 @@ import Input, { Textarea, Select } from '../../components/common/Input';
 import { Card } from '../../components/common/Card';
 import { StatusBadge } from '../../components/common/Badge';
 import { Modal, LoadingSpinner, EmptyState } from '../../components/common/StatCard';
+import UserAvatar from '../../components/common/UserAvatar';
+import {
+  TaskDocumentPreviewModal,
+  TaskDetailsAndSubmitModal,
+  getStudentTaskStatusMeta,
+} from '../../components/student/StudentTaskModals';
 import {
   CheckSquare,
   PlusCircle,
@@ -39,6 +45,7 @@ import {
   RefreshCw,
   Search,
   Archive,
+  Eye,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -55,6 +62,12 @@ export const TasksListPage = () => {
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
+
+  // Student in-place document preview & submission modal state (never redirects to /submissions)
+  const [studentModalTaskId, setStudentModalTaskId] = useState(null);
+  const [studentModalMode, setStudentModalMode] = useState('details');
+  const [docPreviewTask, setDocPreviewTask] = useState(null);
+  const activeStudentModalTask = tasks.find((t) => t.id === studentModalTaskId) || null;
 
   // Creation modal state
   const [isCreateOpen, setIsCreateOpen] = useState(searchParams.get('openCreate') === 'true');
@@ -776,6 +789,107 @@ export const TasksListPage = () => {
               ) : null
             }
           />
+        ) : !isAdmin ? (
+          /* STUDENT VIEW: Clean 2-column card grid with separate View Document, View Details, and Submit Work actions */
+          <div className="space-y-5">
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--text-primary)]">
+                Challenges & Tasks
+              </h1>
+              <p className="text-sm text-[var(--text-secondary)] mt-1">
+                Understand practical requirements, submit work and track Domain Lead evaluation.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {tasks.map((task) => {
+                const statusMeta = getStudentTaskStatusMeta(task);
+                const hasDoc = Boolean(task.has_document && task.related_resource);
+
+                return (
+                  <article
+                    key={task.id}
+                    className="rounded-2xl border border-[var(--border-color)] bg-[var(--surface-card)] p-6 flex flex-col justify-between gap-5 transition-all hover:border-[var(--border-accent)]"
+                    style={{ boxShadow: 'var(--card-shadow)' }}
+                  >
+                    <div className="space-y-3">
+                      {/* Top badges: Mandatory/Optional + Status */}
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span
+                          className={`inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold ${
+                            task.is_mandatory !== false
+                              ? 'bg-[var(--status-warning-bg)] text-[var(--status-warning-text)]'
+                              : 'bg-[var(--status-success-bg)] text-[var(--status-success-text)]'
+                          }`}
+                        >
+                          {task.is_mandatory !== false
+                            ? 'Mandatory'
+                            : `Optional · does not block Week ${task.week_number || 1}`}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold ${statusMeta.badgeClass}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+                      </div>
+
+                      {/* Domain eyebrow, title & concise description */}
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--color-accent-text)]">
+                          {task.domain_name || 'Technical Track'}
+                        </p>
+                        <h3 className="text-lg font-extrabold text-[var(--text-primary)] mt-1 leading-snug">
+                          {task.title}
+                        </h3>
+                        <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1.5 line-clamp-2 leading-relaxed">
+                          {task.description || 'Review the task instructions and complete the required practical deliverables.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Action buttons: Separate View Document (only when doc exists), View Details, and Submit Work */}
+                    <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                      {hasDoc && (
+                        <button
+                          type="button"
+                          onClick={() => setDocPreviewTask(task)}
+                          className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-[var(--border-accent)] bg-[var(--color-accent-light)]/50 hover:bg-[var(--color-accent-light)] text-xs font-bold text-[var(--color-accent-text)] transition-colors cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5 shrink-0" />
+                          <span>View Document</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudentModalTaskId(task.id);
+                          setStudentModalMode('details');
+                        }}
+                        className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--surface-card)] hover:bg-[var(--surface-hover)] text-xs font-bold text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        <span>View Details</span>
+                      </button>
+
+                      {statusMeta.canSubmit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStudentModalTaskId(task.id);
+                            setStudentModalMode('submit');
+                          }}
+                          className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-contrast)] text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5 shrink-0" />
+                          <span>{statusMeta.isResubmit ? 'Resubmit Work' : 'Submit Work'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
         ) : (
           <div className="space-y-4">
             {tasks.map((task) => {
@@ -1772,8 +1886,19 @@ export const TasksListPage = () => {
                               )}
                             </td>
                             <td className="py-2 px-3 font-semibold text-[#172B24]">
-                              <div>{student.full_name}</div>
-                              <div className="text-[10px] text-[#64756B]">{student.email}</div>
+                              <div className="flex items-center gap-2.5">
+                                <UserAvatar
+                                  avatarUrl={student.avatar_url}
+                                  name={student.full_name || student.email}
+                                  size="xs"
+                                  shape="circle"
+                                  tone="accent"
+                                />
+                                <div>
+                                  <div>{student.full_name}</div>
+                                  <div className="text-[10px] text-[#64756B]">{student.email}</div>
+                                </div>
+                              </div>
                             </td>
                             <td className="py-2 px-3 text-[#64756B] font-mono">{student.student_id}</td>
                             <td className="py-2 px-3">
@@ -1809,6 +1934,25 @@ export const TasksListPage = () => {
           </div>
         )}
       </Modal>
+
+      {/* STUDENT IN-PLACE TASK DETAILS, SUBMISSION & DOCUMENT PREVIEW MODALS */}
+      {!isAdmin && activeStudentModalTask && (
+        <TaskDetailsAndSubmitModal
+          task={activeStudentModalTask}
+          initialMode={studentModalMode}
+          onClose={() => setStudentModalTaskId(null)}
+          onOpenDocument={(t) => setDocPreviewTask(t)}
+          onToggleChecklist={handleToggleChecklist}
+          onSubmitted={fetchTasks}
+        />
+      )}
+
+      {!isAdmin && docPreviewTask && (
+        <TaskDocumentPreviewModal
+          task={docPreviewTask}
+          onClose={() => setDocPreviewTask(null)}
+        />
+      )}
     </div>
   );
 };

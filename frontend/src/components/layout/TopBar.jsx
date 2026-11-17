@@ -1,54 +1,77 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useDomain } from '../../context/DomainContext';
-import {
-  ChevronDown,
-  Layers,
-  Globe,
-  Cloud,
-  Terminal,
-  Check,
-  Menu,
-} from 'lucide-react';
+import { authAPI } from '../../services/api';
+import { Menu, Save } from 'lucide-react';
+import UserAvatar from '../common/UserAvatar';
+import ProfileAvatarEditor from '../common/ProfileAvatarEditor';
+import Button from '../common/Button';
+import { Modal } from '../common/StatCard';
 import logoImg from '../../assets/logo.png';
+import toast from 'react-hot-toast';
 
-export const TopBar = ({ title, subtitle, actions }) => {
-  const { user, isAdmin } = useAuth();
+export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
+  const { user, isAdmin, isSuperAdmin, refreshUser } = useAuth();
   const { currentDomain, selectDomain, domains, allDomains } = useDomain();
   const outletContext = useOutletContext();
-  const [isDomainOpen, setIsDomainOpen] = useState(false);
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+  const [nameInput, setNameInput] = useState(user?.full_name || user?.profile?.full_name || '');
+  const [savingName, setSavingName] = useState(false);
 
-  const getDomainIcon = (code) => {
-    switch (code) {
-      case 'web':
-        return <Globe className="w-3.5 h-3.5 text-blue-500" />;
-      case 'cloud':
-        return <Cloud className="w-3.5 h-3.5 text-amber-500" />;
-      case 'devops':
-        return <Terminal className="w-3.5 h-3.5 text-emerald-500" />;
-      default:
-        return <Layers className="w-3.5 h-3.5 text-purple-500" />;
+  useEffect(() => {
+    setNameInput(user?.full_name || user?.profile?.full_name || '');
+  }, [user]);
+
+  const handleSaveDisplayName = async (e) => {
+    e.preventDefault();
+    if (!nameInput.trim()) {
+      toast.error('Display name cannot be empty.');
+      return;
+    }
+    try {
+      setSavingName(true);
+      await authAPI.updateProfile({ full_name: nameInput.trim() });
+      if (refreshUser) await refreshUser();
+      toast.success('Display name updated across the portal.');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to update display name.');
+    } finally {
+      setSavingName(false);
     }
   };
 
   const domainOptions = isAdmin ? (allDomains.length > 0 ? allDomains : domains) : domains;
 
-  const styles = {
-    header: 'bg-white/95 border-[#E5EBE7] text-[#172B24]',
-    title: 'text-[#172B24]',
-    subtitle: 'text-[#64756B]',
-    button: 'bg-[#F7FAF8] hover:bg-[#E2F2E8] border-[#E5EBE7] text-[#172B24]',
+  const handleDomainChange = (e) => {
+    const val = e.target.value;
+    if (val === 'all') {
+      selectDomain(null);
+      return;
+    }
+    const found = domainOptions.find((d) => String(d.id) === String(val));
+    if (found) selectDomain(found);
   };
 
+  const displayName =
+    user?.full_name ||
+    user?.profile?.full_name ||
+    user?.display_name ||
+    (isAdmin ? 'Community Admin' : 'Student');
+
+  const roleLabel = isSuperAdmin ? 'Super Admin' : isAdmin ? 'Administrator' : 'Student';
+  const crumbPrefix = isAdmin ? 'Admin Portal' : 'Student Portal';
+
   return (
-    <header className={`h-16 px-4 sm:px-6 lg:px-8 border-b backdrop-blur-md flex items-center justify-between sticky top-0 z-30 transition-colors ${styles.header}`}>
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header className="sticky top-0 z-30 flex h-[72px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-color)] bg-[var(--surface-card)]/95 px-4 backdrop-blur md:px-7 transition-colors">
+      {/* Left: Mobile drawer + Breadcrumb & Title */}
+      <div className="flex items-center gap-3 min-w-0">
         {outletContext?.onOpenMobileNav && (
           <div className="flex items-center gap-2 md:hidden">
             <button
+              type="button"
               onClick={outletContext.onOpenMobileNav}
-              className={`p-2 -ml-1 rounded-lg border transition-colors shrink-0 ${styles.button}`}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-[var(--border-color)] bg-[var(--surface-card)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors"
               aria-label="Open navigation drawer"
             >
               <Menu className="w-4 h-4" />
@@ -56,81 +79,110 @@ export const TopBar = ({ title, subtitle, actions }) => {
             <img src={logoImg} alt="Logo" className="w-6 h-6 object-contain" />
           </div>
         )}
+
         <div className="min-w-0">
-          <h1 className={`text-sm sm:text-base font-bold tracking-tight truncate ${styles.title}`}>
+          <p className="mb-0 text-[10px] font-semibold text-[var(--text-muted)] truncate">
+            {breadcrumb || `${crumbPrefix} / ${title || 'Workspace'}`}
+          </p>
+          <strong className="block truncate text-sm font-extrabold text-[var(--text-primary)]">
             {title}
-          </h1>
+          </strong>
           {subtitle && (
-            <p className={`text-[10px] sm:text-xs truncate ${styles.subtitle}`}>
+            <p className="hidden lg:block text-[10px] text-[var(--text-secondary)] truncate">
               {subtitle}
             </p>
           )}
         </div>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        {actions && <div className="flex items-center gap-1.5 sm:gap-2.5">{actions}</div>}
+      {/* Right: Optional Actions + Global Domain Selector + User Chip */}
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        {actions && <div className="flex items-center gap-1.5 sm:gap-2">{actions}</div>}
 
-        {/* Domain Workspace Selector */}
-        <div className="relative">
-          <button
-            onClick={() => setIsDomainOpen(!isDomainOpen)}
-            className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${styles.button}`}
-            title="Switch Track"
-          >
-            {currentDomain ? (
-              <>
-                {getDomainIcon(currentDomain.code)}
-                <span className="truncate max-w-[90px] sm:max-w-[130px]">{currentDomain.name}</span>
-              </>
-            ) : (
-              <>
-                <Layers className="w-3.5 h-3.5 text-indigo-500" />
-                <span>All Tracks</span>
-              </>
-            )}
-            <ChevronDown className="w-3.5 h-3.5 opacity-60 ml-0.5" />
-          </button>
+        {/* Global Domain Selector (Preserves DomainContext Switching) */}
+        {domainOptions.length > 0 && (
+          <label className="flex items-center gap-2 rounded-lg border border-[var(--input-border)] bg-[var(--surface-card)] px-2.5 py-2 transition-colors hover:border-[var(--border-accent)]">
+            <span className="hidden text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)] sm:block">
+              Domain
+            </span>
+            <select
+              aria-label="Select technical domain"
+              value={currentDomain ? String(currentDomain.id) : 'all'}
+              onChange={handleDomainChange}
+              className="max-w-[130px] sm:max-w-[160px] bg-transparent text-xs font-bold text-[var(--text-primary)] outline-none cursor-pointer"
+            >
+              {isAdmin && <option value="all">All Domains</option>}
+              {domainOptions.map((dom) => (
+                <option
+                  key={dom.id}
+                  value={String(dom.id)}
+                  className="bg-[var(--surface-card)] text-[var(--text-primary)]"
+                >
+                  {dom.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
-          {isDomainOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setIsDomainOpen(false)}
-              />
-              <div
-                className="absolute right-0 mt-2 w-56 rounded-2xl border border-[#E5EBE7] bg-white text-[#172B24] shadow-2xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-100"
-              >
-                <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#64756B]">
-                  Switch Technical Track
-                </div>
-                {domainOptions.map((dom) => (
-                  <button
-                    key={dom.id}
-                    onClick={() => {
-                      selectDomain(dom);
-                      setIsDomainOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition-colors ${
-                      currentDomain?.id === dom.id
-                        ? 'bg-[#E2F2E8] text-[#172B24] font-bold'
-                        : 'hover:bg-[#F7FAF8] text-[#172B24]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      {getDomainIcon(dom.code)}
-                      <span className="truncate">{dom.name}</span>
-                    </div>
-                    {currentDomain?.id === dom.id && (
-                      <Check className="w-3.5 h-3.5 text-[#2F8052] shrink-0" />
-                    )}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
+        {/* User Profile Chip — Clickable for Profile Picture Management */}
+        <button
+          type="button"
+          onClick={() => setAvatarModalOpen(true)}
+          title="Update profile picture"
+          className="hidden sm:flex items-center gap-2 border-l border-[var(--border-color)] pl-3 py-1 rounded-lg hover:bg-[var(--surface-hover)] pr-2 transition-colors text-left cursor-pointer"
+        >
+          <UserAvatar
+            avatarUrl={user?.avatar_url || user?.profile?.avatar_url}
+            name={displayName}
+            size="md"
+            shape="circle"
+            tone="brand"
+          />
+          <div className="hidden md:block min-w-0">
+            <strong className="block max-w-[130px] truncate text-[11px] font-bold text-[var(--text-primary)]">
+              {displayName}
+            </strong>
+            <span className="block text-[9px] text-[var(--text-muted)]">{roleLabel}</span>
+          </div>
+        </button>
       </div>
+
+      <Modal
+        isOpen={avatarModalOpen}
+        onClose={() => setAvatarModalOpen(false)}
+        title="Profile & Picture"
+        maxWidth="max-w-sm"
+      >
+        <div className="py-2 space-y-5">
+          <p className="text-xs text-[var(--text-secondary)] text-center">
+            Your display name and profile picture sync automatically across the Student and Admin portals.
+          </p>
+          <ProfileAvatarEditor
+            displayName={displayName}
+            size="2xl"
+            shape="circle"
+          />
+
+          <form onSubmit={handleSaveDisplayName} className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
+            <label className="grid gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+              Display Name
+              <input
+                type="text"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder={isAdmin ? 'e.g. Faiqa' : 'Enter your full name'}
+                className="w-full min-h-10 rounded-xl border border-[var(--input-border)] bg-[var(--surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] outline-none focus:border-[var(--color-accent)] focus:bg-[var(--surface-card)]"
+              />
+            </label>
+            <div className="flex justify-end">
+              <Button type="submit" variant="primary" size="sm" icon={Save} isLoading={savingName}>
+                Save Name
+              </Button>
+            </div>
+          </form>
+        </div>
+      </Modal>
     </header>
   );
 };

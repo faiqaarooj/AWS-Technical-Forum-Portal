@@ -23,8 +23,10 @@ class UserResponse(BaseModel):
     """User data returned by API."""
     id: int
     email: str
+    full_name: Optional[str] = None
     role: str
     account_status: str
+    avatar_url: Optional[str] = None
     last_login: Optional[datetime] = None
     created_at: datetime
 

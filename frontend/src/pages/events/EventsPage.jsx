@@ -122,14 +122,14 @@ export const EventsPage = () => {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {events.map((ev) => (
-              <Card key={ev.id} className="hover:border-[#383838] flex flex-col justify-between">
+              <Card key={ev.id} className="hover:border-[var(--border-accent)] flex flex-col justify-between">
                 <div className="space-y-3">
-                  <div className="flex items-start justify-between">
-                    <h3 className="text-base font-bold text-[#f5f5f5]">{ev.title}</h3>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-base font-bold text-[var(--text-primary)]">{ev.title}</h3>
                     {isAdmin && (
                       <button
                         onClick={() => handleDelete(ev.id)}
-                        className="p-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
+                        className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg transition-colors"
                         title="Delete event"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -137,27 +137,27 @@ export const EventsPage = () => {
                     )}
                   </div>
 
-                  <p className="text-xs text-[#a0a0a0] leading-relaxed">{ev.description}</p>
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{ev.description}</p>
 
-                  <div className="space-y-1.5 text-xs text-[#777777] pt-2 border-t border-[#222222]">
-                    <div className="flex items-center gap-2 text-[#f4c453]">
+                  <div className="space-y-1.5 text-xs text-[var(--text-secondary)] pt-2 border-t border-[var(--border-subtle)]">
+                    <div className="flex items-center gap-2 font-semibold text-[var(--color-accent-text)]">
                       <Clock className="w-3.5 h-3.5" />
                       <span>{new Date(ev.starts_at).toLocaleString()}</span>
                     </div>
-                    <div className="flex items-center gap-2 text-[#888888]">
-                      <MapPin className="w-3.5 h-3.5" />
+                    <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+                      <MapPin className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                       <span>{ev.venue_or_link}</span>
                     </div>
                   </div>
                 </div>
 
                 {ev.registration_url && (
-                  <div className="pt-4 mt-4 border-t border-[#222222]">
+                  <div className="pt-4 mt-4 border-t border-[var(--border-subtle)]">
                     <a
                       href={ev.registration_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f4c453] hover:underline"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--color-accent-text)] hover:text-[var(--color-accent-hover)] hover:underline"
                     >
                       <span>Join or Register for Event</span>
                       <ExternalLink className="w-3 h-3" />

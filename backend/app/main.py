@@ -31,10 +31,28 @@ from app.routers import (
 )
 
 
+from sqlalchemy import inspect, text
+
+
+def _ensure_user_avatar_columns():
+    """Safely add profile/avatar columns to existing users table without data loss."""
+    inspector = inspect(engine)
+    if "users" in inspector.get_table_names():
+        cols = {c["name"] for c in inspector.get_columns("users")}
+        with engine.begin() as conn:
+            if "full_name" not in cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN full_name VARCHAR(200)"))
+            if "avatar_path" not in cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN avatar_path VARCHAR(500)"))
+            if "avatar_updated_at" not in cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN avatar_updated_at TIMESTAMP"))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: ensure tables exist and Firebase is initialized
     Base.metadata.create_all(bind=engine)
+    _ensure_user_avatar_columns()
     init_firebase()
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     yield

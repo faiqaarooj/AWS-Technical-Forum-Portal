@@ -35,6 +35,11 @@ export const authAPI = {
   login: (data) => api.post('/auth/login', data),
   getMe: () => api.get('/auth/me'),
   updateProfile: (data) => api.put('/auth/me', data),
+  uploadAvatar: (formData) =>
+    api.post('/auth/me/avatar', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  removeAvatar: () => api.delete('/auth/me/avatar'),
   activate: (data) => api.post('/auth/activate', data),
   forgotPassword: (data) => api.post('/auth/forgot-password', data),
   resetPassword: (data) => api.post('/auth/reset-password', data),
@@ -179,11 +184,6 @@ export const adminsAPI = {
   create: (data) => api.post('/admins', data),
   update: (id, data) => api.patch(`/admins/${id}`, data),
   delete: (id) => api.delete(`/admins/${id}`),
-};
-
-export const settingsAPI = {
-  getAppearance: () => api.get('/settings/appearance'),
-  updateAppearance: (mode) => api.put('/settings/appearance', { mode }),
 };
 
 export const curriculumAPI = {

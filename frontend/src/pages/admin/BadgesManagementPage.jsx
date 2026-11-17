@@ -7,6 +7,7 @@ import Button from '../../components/common/Button';
 import Input, { Textarea, Select } from '../../components/common/Input';
 import { Card, CardHeader } from '../../components/common/Card';
 import { Modal, LoadingSpinner } from '../../components/common/StatCard';
+import UserAvatar from '../../components/common/UserAvatar';
 import {
   Award,
   CheckCircle2,
@@ -250,9 +251,13 @@ export const BadgesManagementPage = () => {
                       <tr key={s.user_id} className="hover:bg-[#F7FAF8] transition-colors">
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-[#2F8052] flex items-center justify-center font-bold text-xs">
-                              {s.email[0].toUpperCase()}
-                            </div>
+                            <UserAvatar
+                              avatarUrl={s.avatar_url}
+                              name={s.full_name || s.email}
+                              size="sm"
+                              shape="rounded"
+                              tone="accent"
+                            />
                             <div>
                               <div className="font-semibold text-[#172B24]">{s.email}</div>
                               <span className="text-[10px] text-[#64756B]">ID: #{s.user_id}</span>
@@ -335,9 +340,13 @@ export const BadgesManagementPage = () => {
                       <tr key={s.user_id} className="opacity-60 hover:opacity-90 transition-opacity">
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 rounded-xl bg-[#F7FAF8] border border-[#E5EBE7] text-[#64756B] flex items-center justify-center font-bold text-xs">
-                              {s.email[0].toUpperCase()}
-                            </div>
+                            <UserAvatar
+                              avatarUrl={s.avatar_url}
+                              name={s.full_name || s.email}
+                              size="sm"
+                              shape="rounded"
+                              tone="subtle"
+                            />
                             <div>
                               <div className="font-semibold text-[#172B24]">{s.email}</div>
                               <span className="text-[10px] text-[#64756B]">ID: #{s.user_id}</span>

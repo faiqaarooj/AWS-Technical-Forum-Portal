@@ -25,6 +25,8 @@ from app.services.task_progress_service import (
     verify_student_task_access,
     get_student_task_progress,
     get_student_personalized_checklist,
+    resolve_task_document,
+    get_student_submission_summary,
 )
 from app.utils.doc_parser import parse_requirements_file
 from app.utils.helpers import is_task_overdue
@@ -255,9 +257,12 @@ def list_tasks(
     items = []
     now = datetime.now(timezone.utc)
     for t in tasks:
+        related_resource = resolve_task_document(db, t)
+        sub_summary = None
         if current_user.role == UserRole.student:
             current_status, sub_obj, rev_obj = get_student_task_progress(db, current_user.id, t)
             task_checklist = get_student_personalized_checklist(db, current_user.id, t)
+            sub_summary = get_student_submission_summary(db, current_user.id, t.id)
         else:
             current_status = t.status.value
             if is_task_overdue(t.deadline, current_status):
@@ -291,6 +296,8 @@ def list_tasks(
             "session_id": t.session_id,
             "submission_format": t.submission_format or "github_or_link",
             "related_resource_id": t.related_resource_id,
+            "related_resource": related_resource,
+            "has_document": related_resource is not None,
             "is_mandatory": t.is_mandatory,
             "is_published": t.is_published,
             "phase_number": t.phase_number,
@@ -301,6 +308,10 @@ def list_tasks(
             "expected_outcome": t.expected_outcome,
             "requirement_doc_name": t.requirement_doc_name,
             "checklist": task_checklist,
+            "submission": sub_summary["submission"] if sub_summary else None,
+            "submission_history": sub_summary["submission_history"] if sub_summary else [],
+            "can_resubmit": sub_summary["can_resubmit"] if sub_summary else True,
+            "has_submission": bool(sub_summary and sub_summary["submission"]),
             "created_by": t.created_by,
             "assignees": assignees,
             "assigned_user_ids": assigned_user_ids,
@@ -539,6 +550,7 @@ def get_task_pending_assignees(
             "full_name": sp.full_name if sp else u.email.split("@")[0],
             "student_id": sp.student_id if sp else "N/A",
             "email": u.email,
+            "avatar_url": u.avatar_url,
             "team_name": team_name,
             "has_submitted": has_submitted,
             "status": student_status,

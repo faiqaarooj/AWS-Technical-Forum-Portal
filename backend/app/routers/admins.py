@@ -61,6 +61,9 @@ def list_admins(
         items.append({
             "id": a.id,
             "email": a.email,
+            "full_name": a.full_name,
+            "display_name": a.display_name,
+            "avatar_url": a.avatar_url,
             "role": a.role.value,
             "account_status": a.account_status.value,
             "assigned_domains": assigned_domains,

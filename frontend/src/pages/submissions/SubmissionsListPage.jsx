@@ -9,6 +9,7 @@ import Input, { Textarea, Select } from '../../components/common/Input';
 import { Card, CardHeader } from '../../components/common/Card';
 import { StatusBadge } from '../../components/common/Badge';
 import { Modal, LoadingSpinner, EmptyState } from '../../components/common/StatCard';
+import UserAvatar from '../../components/common/UserAvatar';
 import {
   FileText,
   Send,
@@ -157,18 +158,6 @@ export const SubmissionsListPage = () => {
             ? 'Evaluate student deliverables, provide technical feedback, and approve milestones'
             : 'Track the status and review feedback on your submitted deliverables'
         }
-        actions={
-          !isAdmin ? (
-            <Button
-              variant="primary"
-              size="sm"
-              icon={Send}
-              onClick={() => setIsSubmitOpen(true)}
-            >
-              Submit Deliverable
-            </Button>
-          ) : null
-        }
       />
 
       <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl">
@@ -221,6 +210,34 @@ export const SubmissionsListPage = () => {
             </span>
           </div>
         </div>
+
+        {/* Action Row Between Workspace Bar and Submission Cards */}
+        {!isAdmin && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-1">
+            <div>
+              <h2 className="text-sm font-extrabold text-[#172B24]">
+                Submitted Deliverables
+                {!loading && (
+                  <span className="ml-2 px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#E2F2E8] text-[#2F8052]">
+                    {submissions.length}
+                  </span>
+                )}
+              </h2>
+              <p className="text-xs text-[#64756B] mt-0.5">
+                Upload new work or review Domain Lead feedback on previous versions.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="md"
+              icon={Send}
+              onClick={() => setIsSubmitOpen(true)}
+            >
+              New Submission
+            </Button>
+          </div>
+        )}
+
         {loading ? (
           <LoadingSpinner text="Fetching submissions..." />
         ) : submissions.length === 0 ? (
@@ -263,6 +280,13 @@ export const SubmissionsListPage = () => {
                     </div>
 
                     <div className="text-xs text-[#64756B] flex items-center gap-2">
+                      <UserAvatar
+                        avatarUrl={sub.submitter_avatar_url}
+                        name={sub.submitter_name || 'Student'}
+                        size="xs"
+                        shape="circle"
+                        tone="accent"
+                      />
                       <span>Submitted by {sub.submitter_name}</span>
                       <span>•</span>
                       <span className="flex items-center gap-1">

@@ -8,6 +8,7 @@ import Input, { Select } from '../../components/common/Input';
 import { Card } from '../../components/common/Card';
 import { StatusBadge } from '../../components/common/Badge';
 import { Modal, LoadingSpinner, EmptyState } from '../../components/common/StatCard';
+import UserAvatar from '../../components/common/UserAvatar';
 import {
   Users,
   UserPlus,
@@ -376,8 +377,19 @@ export const StudentsListPage = () => {
                   {students.map((st) => (
                     <tr key={st.id} className="hover:bg-[#F7FAF8] transition-colors">
                       <td className="py-3.5 px-4">
-                        <div className="font-semibold text-sm text-[#172B24]">{st.full_name}</div>
-                        <div className="text-xs text-[#64756B]">{st.email}</div>
+                        <div className="flex items-center gap-3">
+                          <UserAvatar
+                            avatarUrl={st.avatar_url}
+                            name={st.full_name || st.email}
+                            size="sm"
+                            shape="circle"
+                            tone="accent"
+                          />
+                          <div>
+                            <div className="font-semibold text-sm text-[#172B24]">{st.full_name}</div>
+                            <div className="text-xs text-[#64756B]">{st.email}</div>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono text-[#475569]">{st.student_id}</td>
                       <td className="py-3.5 px-4">

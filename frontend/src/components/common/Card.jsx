@@ -1,9 +1,8 @@
 import React from 'react';
 
 export const Card = ({ children, className = '', hover = false, onClick }) => {
-  const themeStyle = 'bg-white border-[#E5EBE7] text-[#172B24] shadow-xs';
   const hoverStyle = hover
-    ? 'hover:border-[#2F8052]/40 hover:shadow-md cursor-pointer'
+    ? 'hover:border-[var(--border-accent)] hover:shadow-md cursor-pointer'
     : '';
 
   const sanitizedClassName = className
@@ -15,7 +14,8 @@ export const Card = ({ children, className = '', hover = false, onClick }) => {
   return (
     <div
       onClick={onClick}
-      className={`border rounded-2xl p-5 transition-all duration-200 ${themeStyle} ${hoverStyle} ${sanitizedClassName}`}
+      style={{ boxShadow: 'var(--card-shadow)' }}
+      className={`border border-[var(--border-color)] bg-[var(--surface-card)] text-[var(--text-primary)] rounded-xl p-5 transition-all duration-200 ${hoverStyle} ${sanitizedClassName}`}
     >
       {children}
     </div>
@@ -24,10 +24,10 @@ export const Card = ({ children, className = '', hover = false, onClick }) => {
 
 export const CardHeader = ({ title, subtitle, action, className = '' }) => {
   return (
-    <div className={`flex items-center justify-between pb-4 border-b border-[#E5EBE7] mb-4 ${className}`}>
+    <div className={`flex items-center justify-between pb-4 border-b border-[var(--border-subtle)] mb-4 ${className}`}>
       <div>
-        <h3 className="text-base font-bold tracking-tight text-[#172B24]">{title}</h3>
-        {subtitle && <p className="text-xs mt-0.5 text-[#64756B]">{subtitle}</p>}
+        <h3 className="text-base font-bold tracking-tight text-[var(--text-primary)]">{title}</h3>
+        {subtitle && <p className="text-xs mt-0.5 text-[var(--text-secondary)]">{subtitle}</p>}
       </div>
       {action && <div>{action}</div>}
     </div>

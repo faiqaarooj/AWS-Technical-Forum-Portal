@@ -142,3 +142,118 @@ def get_student_personalized_checklist(
 
     return personalized
 
+
+def resolve_task_document(db: Session, task: Task) -> Optional[Dict[str, Any]]:
+    """Resolve an authorized, actually accessible document linked to a task.
+    Returns None if no valid published document or link exists (preventing broken View Document buttons).
+    """
+    if not task.session_id or not task.related_resource_id:
+        return None
+
+    from app.models.learning_session import LearningSession
+    from app.services.file_service import get_file_path
+
+    s_obj = db.query(LearningSession).filter(LearningSession.id == task.session_id).first()
+    if not s_obj or not s_obj.resources:
+        return None
+
+    for r in s_obj.resources:
+        if not isinstance(r, dict) or r.get("id") != task.related_resource_id:
+            continue
+        # Only expose published resources to students
+        if r.get("status", "published") != "published" or r.get("is_published", True) is False:
+            return None
+
+        stored_path = r.get("stored_path")
+        external_url = r.get("url") or r.get("external_url")
+
+        has_valid_file = False
+        if stored_path:
+            try:
+                get_file_path(stored_path)
+                has_valid_file = True
+            except (FileNotFoundError, PermissionError):
+                has_valid_file = False
+
+        if not has_valid_file and not external_url:
+            return None
+
+        return {
+            "id": r.get("id"),
+            "title": r.get("title") or r.get("original_name") or r.get("filename") or "Task Document",
+            "type": "document" if has_valid_file else (r.get("type") or "link"),
+            "filename": r.get("filename") or r.get("original_name") or r.get("title"),
+            "url": external_url,
+            "session_id": s_obj.id,
+            "session_title": s_obj.title,
+            "allow_download": bool(has_valid_file and r.get("allow_download", True) is not False),
+        }
+
+    return None
+
+
+def get_student_submission_summary(
+    db: Session,
+    user_id: int,
+    task_id: int,
+) -> Dict[str, Any]:
+    """Return latest submission, full version history, and resubmission eligibility for a student on a task."""
+    subs = (
+        db.query(Submission)
+        .filter(Submission.task_id == task_id, Submission.submitted_by == user_id)
+        .order_by(Submission.version.desc(), Submission.submitted_at.desc())
+        .all()
+    )
+
+    history = []
+    for sub in subs:
+        reviews = (
+            db.query(Review)
+            .filter(Review.submission_id == sub.id)
+            .order_by(Review.reviewed_at.desc())
+            .all()
+        )
+        latest_rev = reviews[0] if reviews else None
+        review_dict = None
+        if latest_rev:
+            review_dict = {
+                "id": latest_rev.id,
+                "decision": latest_rev.decision.value,
+                "feedback": latest_rev.feedback,
+                "comments": latest_rev.feedback,
+                "star_rating": latest_rev.star_rating,
+                "is_outstanding": latest_rev.is_outstanding,
+                "criteria_scores": latest_rev.criteria_scores or {},
+                "reviewed_at": latest_rev.reviewed_at.isoformat() if latest_rev.reviewed_at else None,
+                "reviewer_name": latest_rev.reviewer.display_name if latest_rev.reviewer else "Domain Reviewer",
+                "reviewer_avatar_url": latest_rev.reviewer.avatar_url if latest_rev.reviewer else None,
+            }
+
+        files_list = [
+            {"id": f.id, "original_name": f.original_name, "size_bytes": f.size_bytes}
+            for f in (sub.files or [])
+        ]
+
+        history.append({
+            "id": sub.id,
+            "task_id": sub.task_id,
+            "submitted_by": sub.submitted_by,
+            "submitted_at": sub.submitted_at.isoformat() if sub.submitted_at else None,
+            "text_content": sub.text_content,
+            "link": sub.link,
+            "version": sub.version,
+            "note": sub.note,
+            "files": files_list,
+            "review": review_dict,
+        })
+
+    latest_submission = history[0] if history else None
+    latest_decision = latest_submission["review"]["decision"] if (latest_submission and latest_submission.get("review")) else None
+    can_resubmit = latest_decision != ReviewDecision.approved.value
+
+    return {
+        "submission": latest_submission,
+        "submission_history": history,
+        "can_resubmit": can_resubmit,
+    }
+

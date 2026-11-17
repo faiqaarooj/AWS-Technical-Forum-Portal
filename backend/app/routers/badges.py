@@ -189,6 +189,7 @@ def get_eligible_students(
             "full_name": sp.full_name if sp else u.email.split("@")[0],
             "student_id": sp.student_id if sp else "N/A",
             "email": u.email,
+            "avatar_url": u.avatar_url,
             "team_name": sp.team.name if sp and sp.team else None,
             "approved_mandatory_count": approved_mandatory_count,
             "total_mandatory_count": total_mandatory,

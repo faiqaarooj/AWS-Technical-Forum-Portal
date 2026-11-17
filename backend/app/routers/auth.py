@@ -1,7 +1,10 @@
 """Auth router — register, activate, login, me, and password reset."""
 
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, status
+from pathlib import Path
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr
 from typing import Optional
@@ -16,11 +19,52 @@ from app.services.auth_service import (
     verify_password,
     create_access_token,
     decode_access_token,
+    verify_firebase_token,
 )
 from app.services.email_service import email_service
+from app.services.file_service import save_upload, get_file_path, delete_file
 from app.middleware.auth import get_current_user, require_admin
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+_avatar_bearer = HTTPBearer(auto_error=False)
+
+ALLOWED_AVATAR_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_AVATAR_MIMES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
+MAX_AVATAR_BYTES = 5 * 1024 * 1024  # 5 MB
+
+AVATAR_MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+async def _get_user_for_avatar(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_avatar_bearer),
+    token: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+) -> User:
+    """Authenticate avatar image requests via Authorization header or ?token= query param."""
+    auth_token = credentials.credentials if credentials else token
+    if not auth_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+    payload = decode_access_token(auth_token)
+    email = payload.get("sub") if payload else None
+    if not email:
+        fb = verify_firebase_token(auth_token)
+        email = fb.get("email") if fb else None
+
+    if not email:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    if user.account_status == AccountStatus.disabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account has been disabled. Contact an administrator.")
+    return user
 
 
 class InviteStudentRequest(BaseModel):
@@ -214,13 +258,17 @@ def get_current_user_profile(
             "team_id": sp.team_id,
             "role_id": sp.role_id,
             "team_name": sp.team.name if sp.team else None,
+            "avatar_url": current_user.avatar_url,
         }
 
     return {
         "id": current_user.id,
         "email": current_user.email,
+        "full_name": current_user.full_name or (current_user.student_profile.full_name if current_user.student_profile else None),
+        "display_name": current_user.display_name,
         "role": current_user.role.value,
         "account_status": current_user.account_status.value,
+        "avatar_url": current_user.avatar_url,
         "last_login": current_user.last_login,
         "created_at": current_user.created_at,
         "profile": profile_data,
@@ -238,16 +286,129 @@ def update_current_user_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Update personal details for currently authenticated user."""
-    sp = current_user.student_profile
-    if sp:
-        if req.full_name is not None and req.full_name.strip():
-            sp.full_name = req.full_name.strip()
-        if req.phone is not None:
-            sp.phone = req.phone.strip()
-        db.commit()
-        db.refresh(sp)
-    return {"message": "Profile updated successfully"}
+    """Update personal details for currently authenticated user (student or administrator)."""
+    if req.full_name is not None and req.full_name.strip():
+        cleaned_name = req.full_name.strip()
+        current_user.full_name = cleaned_name
+        if current_user.student_profile:
+            current_user.student_profile.full_name = cleaned_name
+    if req.phone is not None and current_user.student_profile:
+        current_user.student_profile.phone = req.phone.strip()
+    db.commit()
+    db.refresh(current_user)
+    return {
+        "message": "Profile updated successfully",
+        "full_name": current_user.full_name,
+        "display_name": current_user.display_name,
+        "avatar_url": current_user.avatar_url,
+    }
+
+
+@router.post("/me/avatar")
+async def upload_profile_avatar(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Upload or replace the currently authenticated user's profile picture (JPEG, PNG, WebP, max 5 MB)."""
+    filename = file.filename or ""
+    ext = Path(filename).suffix.lower()
+    content_type = (file.content_type or "").lower()
+
+    if ext not in ALLOWED_AVATAR_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format. Please upload a JPEG, PNG, or WebP image.",
+        )
+
+    if content_type and content_type not in ALLOWED_AVATAR_MIMES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image MIME type. Only JPEG, PNG, and WebP images are allowed.",
+        )
+
+    try:
+        saved = await save_upload(file, subfolder="avatars", max_bytes=MAX_AVATAR_BYTES)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    old_avatar_path = current_user.avatar_path
+    current_user.avatar_path = saved["stored_path"]
+    current_user.avatar_updated_at = datetime.now(timezone.utc)
+
+    db.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="UPDATE_AVATAR",
+            entity_type="user",
+            entity_id=current_user.id,
+            details={"size_bytes": saved["size_bytes"], "mime_type": saved["mime_type"]},
+        )
+    )
+    db.commit()
+    db.refresh(current_user)
+
+    if old_avatar_path and old_avatar_path != current_user.avatar_path:
+        delete_file(old_avatar_path)
+
+    return {
+        "message": "Profile picture updated successfully.",
+        "avatar_url": current_user.avatar_url,
+    }
+
+
+@router.delete("/me/avatar")
+def delete_profile_avatar(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove the currently authenticated user's profile picture."""
+    old_avatar_path = current_user.avatar_path
+    current_user.avatar_path = None
+    current_user.avatar_updated_at = None
+
+    db.add(
+        AuditLog(
+            actor_id=current_user.id,
+            action="REMOVE_AVATAR",
+            entity_type="user",
+            entity_id=current_user.id,
+            details={},
+        )
+    )
+    db.commit()
+
+    if old_avatar_path:
+        delete_file(old_avatar_path)
+
+    return {
+        "message": "Profile picture removed.",
+        "avatar_url": None,
+    }
+
+
+@router.get("/avatars/{user_id}")
+def get_user_avatar(
+    user_id: int,
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(_get_user_for_avatar),
+):
+    """Serve a user's stored profile picture securely for authenticated portal sessions."""
+    target_user = db.query(User).filter(User.id == user_id).first()
+    if not target_user or not target_user.avatar_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found")
+
+    try:
+        file_path = get_file_path(target_user.avatar_path)
+    except (FileNotFoundError, PermissionError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found")
+
+    media_type = AVATAR_MEDIA_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
+    return FileResponse(
+        path=file_path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @router.post("/forgot-password")

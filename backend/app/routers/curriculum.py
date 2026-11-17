@@ -1355,6 +1355,8 @@ def get_student_journey(
                 session_items.append({
                     "id": s.id,
                     "title": s.title,
+                    "description": s.description,
+                    "objectives": s.objectives,
                     "session_number": s.session_number,
                     "scheduled_at": s.scheduled_at.isoformat() if s.scheduled_at else None,
                     "date": s.scheduled_at.strftime("%Y-%m-%d") if s.scheduled_at else None,

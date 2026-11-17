@@ -6,7 +6,8 @@ import Button from '../../components/common/Button';
 import Input, { Textarea } from '../../components/common/Input';
 import { Card } from '../../components/common/Card';
 import { Modal, LoadingSpinner, EmptyState } from '../../components/common/StatCard';
-import { Megaphone, PlusCircle, Trash2, Clock, User } from 'lucide-react';
+import UserAvatar from '../../components/common/UserAvatar';
+import { Megaphone, PlusCircle, Trash2, Clock } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export const AnnouncementsPage = () => {
@@ -100,17 +101,23 @@ export const AnnouncementsPage = () => {
         ) : (
           <div className="space-y-4">
             {announcements.map((ann) => (
-              <Card key={ann.id} className="hover:border-[#383838]">
+              <Card key={ann.id} className="hover:border-[var(--border-accent)]">
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-2 flex-1">
-                    <h3 className="text-base font-bold text-[#f5f5f5]">{ann.title}</h3>
-                    <p className="text-xs text-[#b0b0b0] leading-relaxed whitespace-pre-line">
+                    <h3 className="text-base font-bold text-[var(--text-primary)]">{ann.title}</h3>
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed whitespace-pre-line">
                       {ann.body}
                     </p>
-                    <div className="flex items-center gap-3 text-[11px] text-[#777777] pt-2">
-                      <span className="flex items-center gap-1 text-[#f4c453]">
-                        <User className="w-3 h-3" />
-                        {ann.author_name}
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)] pt-2">
+                      <span className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                        <UserAvatar
+                          avatarUrl={ann.author_avatar_url}
+                          name={ann.author_name || 'Community Admin'}
+                          size="xs"
+                          shape="circle"
+                          tone="brand"
+                        />
+                        <span>Posted by: {ann.author_name || 'Community Admin'}</span>
                       </span>
                       <span>•</span>
                       <span className="flex items-center gap-1">

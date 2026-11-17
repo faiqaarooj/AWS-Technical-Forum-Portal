@@ -19,7 +19,6 @@ import AnnouncementsPage from './pages/announcements/AnnouncementsPage';
 import EventsPage from './pages/events/EventsPage';
 import EmailLogsPage from './pages/admin/EmailLogsPage';
 import AdminManagementPage from './pages/admin/AdminManagementPage';
-import AppearanceSettingsPage from './pages/admin/AppearanceSettingsPage';
 import BadgesManagementPage from './pages/admin/BadgesManagementPage';
 import SessionsPage from './pages/admin/SessionsPage';
 import LearningJourneyPage from './pages/admin/LearningJourneyPage';
@@ -35,12 +34,12 @@ function App() {
           position="top-right"
           toastOptions={{
             style: {
-              background: '#FFFFFF',
-              color: '#172B24',
-              border: '1px solid #E5EBE7',
+              background: 'var(--surface-card)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--border-color)',
               fontSize: '12px',
               borderRadius: '12px',
-              boxShadow: '0 4px 12px rgba(23, 43, 36, 0.08)',
+              boxShadow: 'var(--card-shadow)',
             },
             success: {
               iconTheme: {
@@ -123,22 +122,6 @@ function App() {
               element={
                 <SuperAdminRoute>
                   <AdminManagementPage />
-                </SuperAdminRoute>
-              }
-            />
-            <Route
-              path="/settings"
-              element={
-                <SuperAdminRoute>
-                  <AppearanceSettingsPage />
-                </SuperAdminRoute>
-              }
-            />
-            <Route
-              path="/settings/appearance"
-              element={
-                <SuperAdminRoute>
-                  <AppearanceSettingsPage />
                 </SuperAdminRoute>
               }
             />

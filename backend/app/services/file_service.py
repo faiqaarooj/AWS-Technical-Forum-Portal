@@ -18,7 +18,12 @@ DANGEROUS_EXTENSIONS = {
 
 def _ensure_upload_dir() -> Path:
     """Ensure upload directory exists and return its resolved absolute path."""
-    upload_dir = Path(settings.UPLOAD_DIR).resolve()
+    raw = Path(settings.UPLOAD_DIR)
+    if not raw.is_absolute():
+        backend_dir = Path(__file__).resolve().parent.parent.parent
+        upload_dir = (backend_dir / raw).resolve()
+    else:
+        upload_dir = raw.resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
     return upload_dir
 
@@ -63,13 +68,16 @@ def validate_file_content(content: bytes, filename: str) -> None:
     elif ext in (".jpg", ".jpeg"):
         if not content.startswith(b"\xff\xd8\xff"):
             raise ValueError("Invalid JPEG image format.")
+    elif ext == ".webp":
+        if len(content) < 12 or content[:4] != b"RIFF" or content[8:12] != b"WEBP":
+            raise ValueError("Invalid WebP image format.")
     elif ext in (".txt", ".md"):
         # Plain text must not contain binary null bytes
         if b"\x00" in content[:4096]:
             raise ValueError("Invalid text file: Binary data detected.")
 
 
-async def save_upload(file: UploadFile, subfolder: str = "") -> dict:
+async def save_upload(file: UploadFile, subfolder: str = "", max_bytes: int = None) -> dict:
     """Save an uploaded file to disk with strict validation.
     Returns dict with stored_path, original_name, mime_type, size_bytes.
     """
@@ -84,6 +92,9 @@ async def save_upload(file: UploadFile, subfolder: str = "") -> dict:
     file_path = (upload_dir / safe_name).resolve()
 
     content = await file.read()
+    if max_bytes is not None and len(content) > max_bytes:
+        limit_mb = max_bytes / (1024 * 1024)
+        raise ValueError(f"File exceeds maximum allowed size of {limit_mb:.0f} MB.")
     validate_file_content(content, safe_original)
 
     with open(file_path, "wb") as f:
@@ -102,7 +113,11 @@ def get_file_path(stored_path: str) -> Path:
     Raises FileNotFoundError or PermissionError.
     """
     upload_root = _ensure_upload_dir()
-    target_path = Path(stored_path).resolve()
+    raw = Path(stored_path)
+    if not raw.is_absolute():
+        target_path = (upload_root.parent / raw).resolve()
+    else:
+        target_path = raw.resolve()
 
     # Verify containment within upload directory to prevent path traversal
     try:

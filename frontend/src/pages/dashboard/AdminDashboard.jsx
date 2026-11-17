@@ -7,6 +7,7 @@ import { Card, CardHeader } from '../../components/common/Card';
 import Button from '../../components/common/Button';
 import { StatusBadge } from '../../components/common/Badge';
 import TopBar from '../../components/layout/TopBar';
+import UserAvatar from '../../components/common/UserAvatar';
 import {
   Users,
   Layers,
@@ -279,26 +280,35 @@ export const AdminDashboard = () => {
                           onClick={() => navigate(`/submissions?selected=${sub.id}`)}
                           className="py-3.5 flex items-center justify-between hover:bg-[#F7FAF8] px-2 rounded-xl cursor-pointer transition-colors"
                         >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <p className="text-sm font-bold text-[#172B24]">
-                                {sub.task_title || 'Untitled Task'}
-                              </p>
-                              {sub.domain_name && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#E2F2E8] border border-[#E5EBE7] text-[#2F8052] font-semibold">
-                                  {sub.domain_name}
+                          <div className="flex items-center gap-3 min-w-0">
+                            <UserAvatar
+                              avatarUrl={sub.submitter_avatar_url}
+                              name={sub.submitter_name || 'Student'}
+                              size="sm"
+                              shape="circle"
+                              tone="accent"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <p className="text-sm font-bold text-[#172B24] truncate">
+                                  {sub.task_title || 'Untitled Task'}
+                                </p>
+                                {sub.domain_name && (
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#E2F2E8] border border-[#E5EBE7] text-[#2F8052] font-semibold">
+                                    {sub.domain_name}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 text-xs text-[#475569] mt-0.5">
+                                <span>By {sub.submitter_name}</span>
+                                <span>•</span>
+                                <span>Version {sub.version}</span>
+                                <span>•</span>
+                                <span className="flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
+                                  {new Date(sub.submitted_at).toLocaleDateString()}
                                 </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2 text-xs text-[#475569] mt-0.5">
-                              <span>By {sub.submitter_name}</span>
-                              <span>•</span>
-                              <span>Version {sub.version}</span>
-                              <span>•</span>
-                              <span className="flex items-center gap-1">
-                                <Clock className="w-3 h-3" />
-                                {new Date(sub.submitted_at).toLocaleDateString()}
-                              </span>
+                              </div>
                             </div>
                           </div>
                           <StatusBadge status={sub.task_status || 'submitted'} />

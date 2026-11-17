@@ -7,6 +7,7 @@ import Button from '../../components/common/Button';
 import Input, { Select } from '../../components/common/Input';
 import { Card, CardHeader } from '../../components/common/Card';
 import { Modal, LoadingSpinner } from '../../components/common/StatCard';
+import UserAvatar from '../../components/common/UserAvatar';
 import {
   ShieldCheck,
   UserPlus,
@@ -245,9 +246,13 @@ export const AdminManagementPage = () => {
                     <tr key={adm.id} className="hover:bg-white/[0.02] transition-colors">
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-xl bg-[#f4c453]/15 border border-[#f4c453]/30 text-[#f4c453] flex items-center justify-center font-bold text-xs">
-                            {adm.email[0].toUpperCase()}
-                          </div>
+                          <UserAvatar
+                            avatarUrl={adm.avatar_url}
+                            name={adm.email}
+                            size="sm"
+                            shape="rounded"
+                            tone="brand"
+                          />
                           <div>
                             <div className="font-semibold text-white flex items-center gap-2">
                               <span>{adm.email}</span>

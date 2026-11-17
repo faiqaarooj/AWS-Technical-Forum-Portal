@@ -53,6 +53,14 @@ async def submit_work(
             detail="Access Denied: You are not assigned to this task or not enrolled in its domain workspace."
         )
 
+    # Validate at least one deliverable was provided (never allow empty submissions)
+    has_files = any(bool(f and f.filename) for f in (files or []))
+    if not (text_content and text_content.strip()) and not (link and link.strip()) and not (note and note.strip()) and not has_files:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a deliverable link, implementation notes, text content, or file upload.",
+        )
+
     # Find previous version number for this task and user
     latest_sub = (
         db.query(Submission)
@@ -60,6 +68,13 @@ async def submit_work(
         .order_by(Submission.version.desc())
         .first()
     )
+    if latest_sub and latest_sub.reviews:
+        latest_rev = sorted(latest_sub.reviews, key=lambda r: r.reviewed_at or r.created_at)[-1]
+        if latest_rev.decision == ReviewDecision.approved:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This task submission has already been approved and cannot be overwritten.",
+            )
     new_version = (latest_sub.version + 1) if latest_sub else 1
 
     submission = Submission(
@@ -196,6 +211,7 @@ def list_submissions(
         latest_review = None
         if s.reviews:
             r = s.reviews[-1]
+            rev_name = r.reviewer.display_name if r.reviewer else "Domain Reviewer"
             latest_review = {
                 "id": r.id,
                 "decision": r.decision.value,
@@ -204,6 +220,8 @@ def list_submissions(
                 "is_outstanding": r.is_outstanding,
                 "criteria_scores": r.criteria_scores or {},
                 "reviewed_at": r.reviewed_at,
+                "reviewer_name": rev_name,
+                "reviewer_avatar_url": r.reviewer.avatar_url if r.reviewer else None,
             }
 
         files_list = [
@@ -220,6 +238,7 @@ def list_submissions(
             "domain_code": s.task.domain.code if (s.task and s.task.domain) else None,
             "submitted_by": s.submitted_by,
             "submitter_name": submitter_name,
+            "submitter_avatar_url": s.submitter.avatar_url if s.submitter else None,
             "submitted_at": s.submitted_at,
             "text_content": s.text_content,
             "link": s.link,

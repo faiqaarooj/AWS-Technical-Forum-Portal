@@ -96,9 +96,11 @@ def get_team_detail(
     members_list = [
         {
             "id": sp.id,
+            "user_id": u.id,
             "full_name": sp.full_name,
             "student_id": sp.student_id,
             "email": u.email,
+            "avatar_url": u.avatar_url,
             "role": sp.role.name if sp.role else None,
             "status": u.account_status.value,
         }

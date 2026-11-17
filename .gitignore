@@ -1,4 +1,4 @@
-# Dependencies
+# Dependencies & Build Outputs
 node_modules/
 frontend/node_modules/
 frontend/dist/
@@ -7,12 +7,33 @@ backend/venv/
 *.pyc
 .DS_Store
 
-# Database & runtime uploads
+# Environment Files (keep example templates only)
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+
+# Secrets, Keys & Credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*service-account*.json
+*firebase-adminsdk*.json
+
+# Local Databases, Backups, Logs & User Uploads
 *.db
 *.db.*
 *.db.bak
+*.sqlite
+*.sqlite3
 backend/*.db*
+*.log
 uploads/
 backend/uploads/
-.env
-backend/.env

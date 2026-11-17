@@ -2,7 +2,7 @@
 
 from typing import Optional
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
@@ -21,7 +21,12 @@ from app.models.badge import Badge, StudentBadge
 from app.models.announcement import Announcement
 from app.models.event import Event
 from app.routers.sessions import parse_objectives_to_list, normalize_resource_dict
-from app.services.task_progress_service import get_student_task_progress, get_student_personalized_checklist
+from app.services.task_progress_service import (
+    get_student_task_progress,
+    get_student_personalized_checklist,
+    resolve_task_document,
+    get_student_submission_summary,
+)
 from app.middleware.auth import require_admin, get_current_user
 from app.utils.helpers import is_task_overdue
 
@@ -129,6 +134,7 @@ def get_admin_dashboard(
             "domain_name": s.task.domain.name if (s.task and s.task.domain) else None,
             "domain_code": s.task.domain.code if (s.task and s.task.domain) else None,
             "submitter_name": sp.full_name if sp else s.submitter.email,
+            "submitter_avatar_url": s.submitter.avatar_url if s.submitter else None,
             "submitted_at": s.submitted_at,
             "version": s.version,
             "task_status": s.task.status.value if s.task else None,
@@ -192,6 +198,14 @@ def get_student_dashboard(
         }
         for m, d in student_memberships
     ]
+
+    # Strict domain isolation for students requesting a specific domain_id
+    if current_user.role == UserRole.student and domain_id is not None:
+        if domain_id not in enrolled_domain_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Domain Isolation: You are not actively enrolled in this technical domain.",
+            )
 
     # Get student's tasks
     assignment_subquery = db.query(TaskAssignment.task_id).filter(
@@ -281,23 +295,9 @@ def get_student_dashboard(
         else:
             pending_count += 1
 
-        # Look up related resource if linked to session document
-        related_resource = None
-        if t.session_id and t.related_resource_id:
-            s_obj = db.query(LearningSession).filter(LearningSession.id == t.session_id).first()
-            if s_obj and s_obj.resources:
-                for r in s_obj.resources:
-                    if isinstance(r, dict) and r.get("id") == t.related_resource_id:
-                        related_resource = {
-                            "id": r.get("id"),
-                            "title": r.get("title"),
-                            "type": r.get("type"),
-                            "filename": r.get("filename") or r.get("original_name") or r.get("title"),
-                            "url": r.get("url"),
-                            "session_id": s_obj.id,
-                            "session_title": s_obj.title,
-                        }
-                        break
+        # Resolve authorized, accessible linked document and full student submission summary
+        related_resource = resolve_task_document(db, t)
+        sub_summary = get_student_submission_summary(db, current_user.id, t.id)
 
         dom = t.domain
         challenge_card = {
@@ -319,6 +319,7 @@ def get_student_dashboard(
             "submission_format": t.submission_format or "github_or_link",
             "related_resource_id": t.related_resource_id,
             "related_resource": related_resource,
+            "has_document": related_resource is not None,
             "order_index": t.order_index,
             "domain_id": t.domain_id,
             "domain_name": dom.name if dom else "Technical Track",
@@ -327,7 +328,9 @@ def get_student_dashboard(
             "submission_id": sub.id if sub else None,
             "submitted_at": sub.submitted_at.isoformat() if sub else None,
             "submission_link": sub.link if sub else None,
-            "submission": submission_dict,
+            "submission": sub_summary["submission"] or submission_dict,
+            "submission_history": sub_summary["submission_history"],
+            "can_resubmit": sub_summary["can_resubmit"],
             "latest_review": latest_review_dict,
             "star_rating": star_rating,
             "is_outstanding": is_outstanding,
@@ -398,6 +401,8 @@ def get_student_dashboard(
             "title": a.title,
             "body": a.body,
             "published_at": a.published_at,
+            "author_name": a.creator.display_name if a.creator else "Community Admin",
+            "author_avatar_url": a.creator.avatar_url if a.creator else None,
         }
         for a in announcements
     ]

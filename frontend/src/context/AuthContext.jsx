@@ -75,6 +75,19 @@ export const AuthProvider = ({ children }) => {
           const res = await authAPI.getMe();
           setUser(res.data);
           localStorage.setItem('hub_user', JSON.stringify(res.data));
+          return res.data;
+        },
+        updateUserAvatar: (avatarUrl) => {
+          setUser((prev) => {
+            if (!prev) return prev;
+            const next = {
+              ...prev,
+              avatar_url: avatarUrl,
+              profile: prev.profile ? { ...prev.profile, avatar_url: avatarUrl } : prev.profile,
+            };
+            localStorage.setItem('hub_user', JSON.stringify(next));
+            return next;
+          });
         },
       }}
     >
