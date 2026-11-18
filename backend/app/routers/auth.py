@@ -15,7 +15,7 @@ from app.models.domain import Domain
 from app.models.domain_membership import DomainMembership, MembershipStatus, DomainRole
 from app.models.student_profile import StudentProfile
 from app.models.audit_log import AuditLog
-from app.schemas.user import UserLogin, TokenResponse, UserResponse
+from app.schemas.user import UserLogin, TokenResponse, UserResponse, InviteStudentResponse
 from app.services.auth_service import (
     hash_password,
     verify_password,
@@ -81,7 +81,7 @@ class PasswordResetConfirm(BaseModel):
     new_password: str
 
 
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=InviteStudentResponse, status_code=status.HTTP_201_CREATED)
 def invite_or_register_student(
     req: InviteStudentRequest,
     db: Session = Depends(get_db),
@@ -159,10 +159,13 @@ def invite_or_register_student(
     db.commit()
     db.refresh(new_user)
 
-    # Dispatch Invitation Email
+    # Dispatch Invitation Email and surface actual delivery status
     activation_token = create_access_token(data={"sub": new_user.email, "type": "activation"})
+    email_sent = False
+    email_error = None
+    email_log_id = None
     try:
-        email_service.dispatch_email(
+        notif = email_service.dispatch_email(
             db=db,
             event_type="student_invitation",
             recipient_email=new_user.email,
@@ -174,10 +177,26 @@ def invite_or_register_student(
             recipient_user_id=new_user.id,
             idempotency_key=f"invite-{new_user.id}",
         )
+        email_log_id = notif.id
+        email_sent = notif.status == "sent"
+        email_error = notif.failure_reason if not email_sent else None
     except Exception as e:
+        email_error = str(e)
         print(f"[AUTH] Failed to dispatch invitation email to {new_user.email}: {e}")
 
-    return new_user
+    return InviteStudentResponse(
+        id=new_user.id,
+        email=new_user.email,
+        full_name=new_user.full_name or req.full_name,
+        role=new_user.role.value,
+        account_status=new_user.account_status.value,
+        avatar_url=new_user.avatar_url,
+        last_login=new_user.last_login,
+        created_at=new_user.created_at,
+        email_sent=email_sent,
+        email_error=email_error,
+        email_log_id=email_log_id,
+    )
 
 
 @router.post("/login", response_model=TokenResponse)

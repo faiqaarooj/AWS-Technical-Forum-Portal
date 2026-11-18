@@ -99,7 +99,7 @@ class CurriculumResource(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     domain_id = Column(Integer, ForeignKey("domains.id", ondelete="CASCADE"), nullable=False, index=True)
-    phase_number = Column(Integer, nullable=False, default=1)
+    phase_number = Column(Integer, nullable=True, default=None)
     week_number = Column(Integer, nullable=True)
     session_id = Column(Integer, ForeignKey("learning_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
     title = Column(String(255), nullable=False)
@@ -107,9 +107,10 @@ class CurriculumResource(Base):
     resource_type = Column(Enum(ResourceType), default=ResourceType.document, nullable=False)
     file_url = Column(String(512), nullable=True)
     file_name = Column(String(255), nullable=True)
-    file_type = Column(String(50), nullable=True)
+    file_type = Column(String(150), nullable=True)
     file_size_bytes = Column(BigInteger, nullable=True)
     external_url = Column(String(512), nullable=True)
+    uploaded_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     is_mandatory = Column(Boolean, default=True, nullable=False)
     is_published = Column(Boolean, default=True, nullable=False)
     is_archived = Column(Boolean, default=False, nullable=False)
@@ -120,6 +121,7 @@ class CurriculumResource(Base):
     # Relationships
     domain = relationship("Domain")
     session = relationship("LearningSession")
+    uploader = relationship("User", foreign_keys=[uploaded_by])
 
 
 class CurriculumProject(Base):

@@ -4,6 +4,7 @@ import {
   curriculumAPI,
   badgesAPI,
   authAPI,
+  resolveBadgeArtworkUrl,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { LoadingSpinner } from '../common/StatCard';
@@ -543,9 +544,13 @@ export const StudentResourcesView = ({
 
   const allResources = useMemo(() => {
     const items = [];
+    const seen = new Set();
     (journey?.phases || []).forEach((phase) => {
       (phase.weeks || []).forEach((week) => {
         (week.resources || []).forEach((res) => {
+          const key = `${res.source || 'res'}:${res.id}`;
+          if (seen.has(key)) return;
+          seen.add(key);
           items.push({
             ...res,
             phase_number: phase.phase_number,
@@ -553,6 +558,12 @@ export const StudentResourcesView = ({
           });
         });
       });
+    });
+    (journey?.standalone_resources || []).forEach((res) => {
+      const key = `${res.source || 'curriculum'}:${res.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push(res);
     });
     return items;
   }, [journey]);
@@ -673,7 +684,16 @@ export const StudentResourcesView = ({
                   </div>
 
                   <div className="rounded-xl bg-[var(--surface-subtle)] border border-[var(--border-subtle)] px-3 py-1">
-                    <InfoRow label="Placement" value={`Phase ${res.phase_number} · Week ${res.week_number}`} />
+                    <InfoRow
+                      label="Placement"
+                      value={
+                        res.phase_number != null
+                          ? res.week_number != null
+                            ? `Phase ${res.phase_number} · Week ${res.week_number}`
+                            : `Phase ${res.phase_number}`
+                          : 'Domain Library'
+                      }
+                    />
                     {res.session_number && (
                       <InfoRow label="Session" value={`Session ${String(res.session_number).padStart(2, '0')}`} />
                     )}
@@ -684,7 +704,7 @@ export const StudentResourcesView = ({
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
-                  {!isLink && res.session_id ? (
+                  {!isLink && (res.session_id || res.download_url) ? (
                     <>
                       <Button
                         variant="secondary"
@@ -692,7 +712,10 @@ export const StudentResourcesView = ({
                         icon={Download}
                         onClick={() =>
                           onDownloadDocument &&
-                          onDownloadDocument({ id: res.session_id }, { ...res, filename: res.file_name })
+                          onDownloadDocument(
+                            res.session_id ? { id: res.session_id } : null,
+                            { ...res, filename: res.file_name }
+                          )
                         }
                       >
                         Download
@@ -703,21 +726,15 @@ export const StudentResourcesView = ({
                         icon={Eye}
                         onClick={() =>
                           onOpenDocument &&
-                          onOpenDocument({ id: res.session_id }, { ...res, filename: res.file_name })
+                          onOpenDocument(
+                            res.session_id ? { id: res.session_id } : null,
+                            { ...res, filename: res.file_name }
+                          )
                         }
                       >
                         Preview
                       </Button>
                     </>
-                  ) : res.download_url ? (
-                    <a
-                      href={curriculumAPI.getResourceDownloadUrl(res.id)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-contrast)] text-xs font-bold hover:bg-[var(--color-accent-hover)]"
-                    >
-                      <Download className="w-3.5 h-3.5" /> Download
-                    </a>
                   ) : res.external_url ? (
                     <a
                       href={res.external_url}
@@ -921,6 +938,7 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
               const desc = item.badge_description || item.description || item.notes || item.badge?.description || 'Awarded for verified practical completion.';
               const awardedDate = item.awarded_at || item.created_at;
               const verifyId = item.verification_id || item.verification_code;
+              const artworkSrc = resolveBadgeArtworkUrl(item.artwork_url);
 
               return (
                 <article
@@ -930,10 +948,27 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
-                      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[var(--color-accent-light)] text-[var(--color-accent-text)]">
-                        <Award className="w-6 h-6" />
-                      </span>
-                      <StatusPill>Earned</StatusPill>
+                      {artworkSrc ? (
+                        <div className="h-20 w-20 rounded-2xl border border-[var(--border-color)] bg-[var(--surface-subtle)] p-1.5 flex items-center justify-center overflow-hidden shrink-0">
+                          <img
+                            src={artworkSrc}
+                            alt={title}
+                            className="h-full w-full object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[var(--color-accent-light)] text-[var(--color-accent-text)]">
+                          <Award className="w-6 h-6" />
+                        </span>
+                      )}
+                      <div className="flex flex-col items-end gap-1">
+                        <StatusPill>Earned</StatusPill>
+                        {item.category && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-accent-text)]">
+                            {item.category}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <h3 className="text-base font-extrabold text-[var(--text-primary)]">{title}</h3>
@@ -941,6 +976,7 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                     </div>
                     <div className="rounded-xl bg-[var(--surface-subtle)] border border-[var(--border-subtle)] px-3 py-1">
                       {item.domain_name && <InfoRow label="Domain" value={item.domain_name} />}
+                      {item.difficulty_level && <InfoRow label="Difficulty" value={item.difficulty_level} />}
                       {awardedDate && (
                         <InfoRow
                           label="Awarded"
@@ -978,26 +1014,63 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
             Available Track Badges ({catalogBadges.length})
           </h2>
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {catalogBadges.map((b) => (
-              <div
-                key={b.id}
-                className="rounded-2xl border border-[var(--border-color)] bg-[var(--surface-card)] p-5 space-y-3"
-                style={{ boxShadow: 'var(--card-shadow)' }}
-              >
-                <div className="flex items-start justify-between">
-                  <span className="grid h-10 w-10 place-items-center rounded-xl bg-[var(--surface-subtle)] border border-[var(--border-color)] text-[var(--text-secondary)]">
-                    <Lock className="w-4 h-4" />
-                  </span>
-                  <StatusPill tone="neutral">{b.category || 'Milestone'}</StatusPill>
+            {catalogBadges.map((b) => {
+              const isEarned = myBadges.some(
+                (m) => (m.badge_id && m.badge_id === b.id) || (m.badge_code && m.badge_code === b.code)
+              );
+              const artworkSrc = resolveBadgeArtworkUrl(b.artwork_url);
+              return (
+                <div
+                  key={b.id}
+                  className="rounded-2xl border border-[var(--border-color)] bg-[var(--surface-card)] p-5 space-y-3"
+                  style={{ boxShadow: 'var(--card-shadow)' }}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    {artworkSrc ? (
+                      <div
+                        className={`h-20 w-20 rounded-2xl border border-[var(--border-color)] bg-[var(--surface-subtle)] p-1.5 flex items-center justify-center overflow-hidden shrink-0 ${
+                          isEarned ? '' : 'opacity-80 grayscale-[20%]'
+                        }`}
+                      >
+                        <img
+                          src={artworkSrc}
+                          alt={b.title || b.name}
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <span className="grid h-10 w-10 place-items-center rounded-xl bg-[var(--surface-subtle)] border border-[var(--border-color)] text-[var(--text-secondary)]">
+                        {isEarned ? <Award className="w-4 h-4 text-[var(--color-accent-text)]" /> : <Lock className="w-4 h-4" />}
+                      </span>
+                    )}
+                    <div className="flex flex-col items-end gap-1">
+                      <StatusPill tone={isEarned ? 'success' : 'neutral'}>
+                        {isEarned ? 'Earned' : 'Available'}
+                      </StatusPill>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-accent-text)]">
+                        {b.category || 'Milestone'}
+                      </span>
+                      {b.difficulty_level && (
+                        <span className="text-[10px] text-[var(--text-secondary)] font-medium">
+                          {b.difficulty_level}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[var(--text-primary)]">{b.title || b.name}</h3>
+                    <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
+                      {b.description || b.criteria || 'Complete required phase sessions and approved practical challenges to qualify.'}
+                    </p>
+                    {b.criteria && b.description && (
+                      <p className="mt-2 text-[11px] text-[var(--text-secondary)] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5">
+                        <strong className="text-[var(--text-primary)]">Criteria:</strong> {b.criteria}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm font-extrabold text-[var(--text-primary)]">{b.title || b.name}</h3>
-                  <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
-                    {b.description || b.criteria || 'Complete required phase sessions and approved practical challenges to qualify.'}
-                  </p>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

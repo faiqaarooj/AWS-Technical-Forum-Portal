@@ -337,10 +337,32 @@ export const SubmissionsListPage = () => {
 
                     {/* Review Feedback Display */}
                     {sub.latest_review && (
-                      <div className="mt-3 p-3.5 rounded-xl bg-[#F7FAF8] border border-[#E5EBE7] text-xs space-y-2">
+                      <div
+                        className={`mt-3 p-3.5 rounded-xl border text-xs space-y-2 ${
+                          sub.latest_review.decision === 'rejected'
+                            ? 'bg-rose-50 border-rose-200 text-rose-900'
+                            : sub.latest_review.decision === 'revision_required'
+                              ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                              : sub.latest_review.decision === 'approved'
+                                ? 'bg-[#E2F2E8]/50 border-[#C6E2D1] text-[#172B24]'
+                                : 'bg-[#F7FAF8] border-[#E5EBE7] text-[#172B24]'
+                        }`}
+                      >
                         <div className="flex items-center justify-between">
-                          <div className="font-semibold text-[#172B24] flex items-center gap-1.5">
-                            <MessageSquare className="w-3.5 h-3.5 text-[#2F8052]" />
+                          <div
+                            className={`font-semibold flex items-center gap-1.5 ${
+                              sub.latest_review.decision === 'rejected'
+                                ? 'text-rose-800'
+                                : 'text-[#172B24]'
+                            }`}
+                          >
+                            <MessageSquare
+                              className={`w-3.5 h-3.5 ${
+                                sub.latest_review.decision === 'rejected'
+                                  ? 'text-rose-600'
+                                  : 'text-[#2F8052]'
+                              }`}
+                            />
                             Lead Reviewer Evaluation:
                           </div>
                           {sub.latest_review.star_rating && (

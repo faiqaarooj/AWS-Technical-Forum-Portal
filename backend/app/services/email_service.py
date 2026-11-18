@@ -50,9 +50,11 @@ class EmailService:
         msg.attach(part2)
 
         context = ssl.create_default_context()
-        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=3) as server:
+        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=15) as server:
+            server.ehlo()
             if self.smtp_use_tls:
                 server.starttls(context=context)
+                server.ehlo()
             if self.smtp_user and self.smtp_password:
                 server.login(self.smtp_user, self.smtp_password)
             server.sendmail(self.from_email, [to_email], msg.as_string())

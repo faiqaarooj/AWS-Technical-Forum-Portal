@@ -186,10 +186,18 @@ export const AdminManagementPage = () => {
 
   return (
     <div className="flex-1 flex flex-col min-h-screen">
-      <TopBar
-        title="Admin Team & Roles Desk"
-        subtitle="Manage community administrators, assign technical domains, and generate instant setup credentials."
-        actions={
+      <TopBar title="Admin Team & Roles" />
+
+      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl w-full">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="font-['Manrope'] text-2xl md:text-[30px] font-extrabold tracking-[-0.03em] text-[#172B24] leading-tight">
+              Admin Team &amp; Roles
+            </h1>
+            <p className="mt-1 text-xs text-[#64756B]">
+              Manage community administrators, assign technical domains, and provision role-scoped accounts.
+            </p>
+          </div>
           <Button
             variant="primary"
             size="sm"
@@ -198,10 +206,7 @@ export const AdminManagementPage = () => {
           >
             Invite Administrator
           </Button>
-        }
-      />
-
-      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl">
+        </div>
         {/* Info Banner */}
         <div className="p-4 rounded-2xl bg-[var(--surface-card)] border border-[var(--border-color)] flex items-start gap-3">
           <div className="p-2 rounded-xl bg-[#E2F2E8] border border-[#2F8052]/30 text-[#2F8052] shrink-0 mt-0.5">
@@ -232,7 +237,7 @@ export const AdminManagementPage = () => {
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#1f2d48] bg-black/20 text-[#94a3b8] uppercase tracking-wider font-semibold">
+                  <tr className="border-b border-[#E5EBE7] bg-[#F4F8F5] text-[#64756B] uppercase tracking-wider font-semibold">
                     <th className="py-3 px-4">Administrator</th>
                     <th className="py-3 px-4">Role</th>
                     <th className="py-3 px-4">Assigned Domains</th>
@@ -241,9 +246,9 @@ export const AdminManagementPage = () => {
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1f2d48]">
+                <tbody className="divide-y divide-[#E5EBE7]">
                   {admins.map((adm) => (
-                    <tr key={adm.id} className="hover:bg-white/[0.02] transition-colors">
+                    <tr key={adm.id} className="hover:bg-[#F7FAF8] transition-colors">
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
                           <UserAvatar
@@ -254,32 +259,32 @@ export const AdminManagementPage = () => {
                             tone="brand"
                           />
                           <div>
-                            <div className="font-semibold text-white flex items-center gap-2">
+                            <div className="font-semibold text-[#172B24] flex items-center gap-2">
                               <span>{adm.email}</span>
                               {adm.is_self && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[#f4c453] font-medium">
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
                                   You
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-[#64748b]">ID: #{adm.id}</span>
+                            <span className="text-[10px] text-[#64756B]">ID: #{adm.id}</span>
                           </div>
                         </div>
                       </td>
 
                       <td className="py-3.5 px-4">
                         {adm.role === 'super_admin' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/15 text-[#f4c453] border border-[#f4c453]/40">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                             <Shield className="w-3 h-3" />
                             Super Admin
                           </span>
                         ) : adm.role === 'main_admin' ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             <ShieldCheck className="w-3 h-3" />
                             Main Admin
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-600 border border-blue-500/30">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
                             <ShieldCheck className="w-3 h-3" />
                             Domain Admin
                           </span>
@@ -304,30 +309,30 @@ export const AdminManagementPage = () => {
                             ))}
                           </div>
                         ) : (
-                          <span className="text-[11px] text-[#64748b]">Unassigned</span>
+                          <span className="text-[11px] text-[#64756B]">Unassigned</span>
                         )}
                       </td>
 
                       <td className="py-3.5 px-4">
                         {adm.account_status === 'active' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             Active
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
                             Disabled
                           </span>
                         )}
                       </td>
 
-                      <td className="py-3.5 px-4 text-[#94a3b8]">
+                      <td className="py-3.5 px-4 text-[#64756B]">
                         {adm.last_login ? (
                           <div className="flex items-center gap-1 text-[11px]">
-                            <Clock className="w-3 h-3 text-[#64748b]" />
+                            <Clock className="w-3 h-3 text-[#64756B]" />
                             {new Date(adm.last_login).toLocaleDateString()}
                           </div>
                         ) : (
-                          <span className="text-[#64748b] text-[11px]">Never logged in</span>
+                          <span className="text-[#64756B] text-[11px]">Never logged in</span>
                         )}
                       </td>
 
@@ -336,7 +341,7 @@ export const AdminManagementPage = () => {
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="!p-1.5 text-[#94a3b8] hover:text-white"
+                            className="!p-1.5 text-[#172B24] hover:bg-[#F4F8F5]"
                             onClick={() => handleOpenEdit(adm)}
                             title="Edit permissions"
                           >
@@ -350,8 +355,8 @@ export const AdminManagementPage = () => {
                                 size="sm"
                                 className={`!p-1.5 ${
                                   adm.account_status === 'active'
-                                    ? 'text-amber-400 hover:text-amber-300'
-                                    : 'text-emerald-400 hover:text-emerald-300'
+                                    ? 'text-amber-600 hover:bg-amber-50'
+                                    : 'text-[#2F8052] hover:bg-[#E2F2E8]'
                                 }`}
                                 onClick={() => handleToggleStatus(adm)}
                                 title={adm.account_status === 'active' ? 'Deactivate Account' : 'Activate Account'}
@@ -362,7 +367,7 @@ export const AdminManagementPage = () => {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className="!p-1.5 text-rose-400 hover:text-rose-300"
+                                className="!p-1.5 text-rose-600 hover:bg-rose-50"
                                 onClick={() => handleDelete(adm)}
                                 title="Revoke Admin Access"
                               >
@@ -411,16 +416,16 @@ export const AdminManagementPage = () => {
 
           {newRole === 'domain_admin' && (
             <div>
-              <label className="block text-xs font-semibold text-[#b5b5b5] mb-2">
+              <label className="block text-xs font-semibold text-[#172B24] mb-2">
                 Assign Technical Domains *
               </label>
-              <div className="space-y-2 bg-black/20 p-3 rounded-xl border border-[#1f2d48]">
+              <div className="space-y-2 bg-[#F7FAF8] p-3 rounded-xl border border-[#E5EBE7]">
                 {domainsList.map((dom) => {
                   const checked = selectedDomains.includes(dom.id);
                   return (
                     <label
                       key={dom.id}
-                      className="flex items-center gap-2.5 text-xs text-white cursor-pointer hover:text-[#f4c453] transition-colors"
+                      className="flex items-center gap-2.5 text-xs text-[#172B24] cursor-pointer hover:text-[#2F8052] transition-colors"
                     >
                       <input
                         type="checkbox"
@@ -432,7 +437,7 @@ export const AdminManagementPage = () => {
                             setSelectedDomains([...selectedDomains, dom.id]);
                           }
                         }}
-                        className="rounded border-[#334155] text-[#f4c453] focus:ring-0"
+                        className="rounded border-[#C8D6CD] text-[#2F8052] focus:ring-0"
                       />
                       <span className="flex items-center gap-1.5">
                         {getDomainIcon(dom.code)}
@@ -476,15 +481,15 @@ export const AdminManagementPage = () => {
         maxWidth="max-w-lg"
       >
         <div className="space-y-4">
-          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-3 text-emerald-400">
+          <div className="p-3.5 rounded-xl bg-[#E2F2E8]/70 border border-[#2F8052]/30 flex items-center gap-3 text-[#2F8052]">
             <ShieldCheck className="w-5 h-5 shrink-0" />
-            <div className="text-xs">
-              <span className="font-semibold text-white">{createdResult?.email}</span> has been provisioned as{' '}
-              <span className="font-semibold text-white capitalize">{createdResult?.role?.replace('_', ' ')}</span>.
+            <div className="text-xs text-[#172B24]">
+              <span className="font-semibold text-[#172B24]">{createdResult?.email}</span> has been provisioned as{' '}
+              <span className="font-semibold text-[#172B24] capitalize">{createdResult?.role?.replace('_', ' ')}</span>.
             </div>
           </div>
 
-          <div className="space-y-3 bg-black/40 p-4 rounded-xl border border-[#1f2d48]">
+          <div className="space-y-3 bg-[#F7FAF8] p-4 rounded-xl border border-[#E5EBE7]">
             <div>
               <label className="block text-xs font-bold text-[#172B24] mb-1">
                 1-Click Account Setup & Activation Link
@@ -575,16 +580,16 @@ export const AdminManagementPage = () => {
 
           {editRole === 'domain_admin' && (
             <div>
-              <label className="block text-xs font-semibold text-[#b5b5b5] mb-2">
+              <label className="block text-xs font-semibold text-[#172B24] mb-2">
                 Assigned Technical Domains
               </label>
-              <div className="space-y-2 bg-black/20 p-3 rounded-xl border border-[#1f2d48]">
+              <div className="space-y-2 bg-[#F7FAF8] p-3 rounded-xl border border-[#E5EBE7]">
                 {domainsList.map((dom) => {
                   const checked = editDomains.includes(dom.id);
                   return (
                     <label
                       key={dom.id}
-                      className="flex items-center gap-2.5 text-xs text-white cursor-pointer hover:text-[#f4c453] transition-colors"
+                      className="flex items-center gap-2.5 text-xs text-[#172B24] cursor-pointer hover:text-[#2F8052] transition-colors"
                     >
                       <input
                         type="checkbox"
@@ -596,7 +601,7 @@ export const AdminManagementPage = () => {
                             setEditDomains([...editDomains, dom.id]);
                           }
                         }}
-                        className="rounded border-[#334155] text-[#f4c453] focus:ring-0"
+                        className="rounded border-[#C8D6CD] text-[#2F8052] focus:ring-0"
                       />
                       <span className="flex items-center gap-1.5">
                         {getDomainIcon(dom.code)}

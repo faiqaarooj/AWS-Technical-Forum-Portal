@@ -22,7 +22,9 @@ from app.middleware.auth import (
 )
 from app.services.auth_service import create_access_token
 from app.services.audit_service import log_audit
+from app.services.email_service import email_service
 from app.utils.csv_parser import parse_students_csv
+import uuid
 
 router = APIRouter(prefix="/students", tags=["Student Management"])
 
@@ -308,20 +310,38 @@ def resend_invitation(
         )
 
     token = create_access_token(data={"sub": user.email, "type": "activation"})
+    notif = email_service.dispatch_email(
+        db=db,
+        event_type="student_invitation",
+        recipient_email=user.email,
+        template_data={
+            "name": sp.full_name,
+            "student_id": sp.student_id,
+            "token": token,
+        },
+        recipient_user_id=user.id,
+        idempotency_key=f"invite-resend-{user.id}-{uuid.uuid4().hex[:8]}",
+    )
+    email_sent = notif.status == "sent"
     log_audit(
         db,
         actor_id=admin_user.id,
         action="RESEND_STUDENT_INVITATION",
         entity_type="user",
         entity_id=user.id,
-        details={"email": user.email},
+        details={"email": user.email, "email_sent": email_sent, "email_log_id": notif.id},
     )
     db.commit()
 
     return {
-        "message": f"Invitation link generated for {user.email}",
-        "activation_token": token,
-        "activation_url": f"/activate/{token}",
+        "message": (
+            f"Invitation email sent to {user.email}"
+            if email_sent
+            else f"Invitation regenerated for {user.email}, but email delivery failed. Check Email Logs to retry."
+        ),
+        "email_sent": email_sent,
+        "email_error": notif.failure_reason if not email_sent else None,
+        "email_log_id": notif.id,
     }
 
 
@@ -381,7 +401,7 @@ def confirm_bulk_import(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Domain not found")
 
     created_count = 0
-    invitations = []
+    created_students = []
 
     for item in req.students:
         email = item.get("email")
@@ -425,8 +445,7 @@ def confirm_bulk_import(
                 role=DomainRole.member,
             ))
 
-        token = create_access_token(data={"sub": email, "type": "activation"})
-        invitations.append({"email": email, "activation_token": token})
+        created_students.append((new_user, full_name, student_id))
         created_count += 1
 
     log_audit(
@@ -438,8 +457,33 @@ def confirm_bulk_import(
     )
     db.commit()
 
+    emails_sent = 0
+    emails_failed = 0
+    for new_user, full_name, student_id in created_students:
+        token = create_access_token(data={"sub": new_user.email, "type": "activation"})
+        notif = email_service.dispatch_email(
+            db=db,
+            event_type="student_invitation",
+            recipient_email=new_user.email,
+            template_data={
+                "name": full_name,
+                "student_id": student_id,
+                "token": token,
+            },
+            recipient_user_id=new_user.id,
+            idempotency_key=f"invite-{new_user.id}",
+        )
+        if notif.status == "sent":
+            emails_sent += 1
+        else:
+            emails_failed += 1
+
     return {
-        "message": f"Successfully onboarded {created_count} students.",
+        "message": (
+            f"Onboarded {created_count} student(s): {emails_sent} invitation email(s) sent"
+            + (f", {emails_failed} failed (retry in Email Logs)." if emails_failed else ".")
+        ),
         "created_count": created_count,
-        "invitations": invitations,
+        "emails_sent": emails_sent,
+        "emails_failed": emails_failed,
     }

@@ -16,6 +16,7 @@ class LearningSession(Base):
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     scheduled_at = Column(DateTime(timezone=True), nullable=True)
+    duration_minutes = Column(Integer, nullable=True)
     objectives = Column(Text, nullable=True)
     agenda = Column(Text, nullable=True)
     instructor_name = Column(String(255), nullable=True)

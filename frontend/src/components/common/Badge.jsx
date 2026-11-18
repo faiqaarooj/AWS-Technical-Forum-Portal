@@ -35,6 +35,8 @@ export const StatusBadge = ({ status }) => {
     submitted: { label: 'Submitted', variant: 'warning' },
     under_review: { label: 'Under Review', variant: 'purple' },
     revision_required: { label: 'Revision Required', variant: 'danger' },
+    changes_requested: { label: 'Revision Required', variant: 'danger' },
+    rejected: { label: 'Rejected', variant: 'danger' },
     approved: { label: 'Approved', variant: 'success' },
     overdue: { label: 'Overdue', variant: 'danger' },
 

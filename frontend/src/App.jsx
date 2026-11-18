@@ -22,6 +22,9 @@ import AdminManagementPage from './pages/admin/AdminManagementPage';
 import BadgesManagementPage from './pages/admin/BadgesManagementPage';
 import SessionsPage from './pages/admin/SessionsPage';
 import LearningJourneyPage from './pages/admin/LearningJourneyPage';
+import ResourcesPage from './pages/admin/ResourcesPage';
+import ProjectsOverviewPage from './pages/admin/ProjectsOverviewPage';
+import AuditLogsPage from './pages/admin/AuditLogsPage';
 import VerifyBadgePage from './pages/badges/VerifyBadgePage';
 
 function App() {
@@ -100,6 +103,22 @@ function App() {
               }
             />
             <Route
+              path="/resources"
+              element={
+                <AdminRoute>
+                  <ResourcesPage />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/projects"
+              element={
+                <AdminRoute>
+                  <ProjectsOverviewPage />
+                </AdminRoute>
+              }
+            />
+            <Route
               path="/badges"
               element={
                 <AdminRoute>
@@ -122,6 +141,14 @@ function App() {
               element={
                 <SuperAdminRoute>
                   <AdminManagementPage />
+                </SuperAdminRoute>
+              }
+            />
+            <Route
+              path="/audit-logs"
+              element={
+                <SuperAdminRoute>
+                  <AuditLogsPage />
                 </SuperAdminRoute>
               }
             />

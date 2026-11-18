@@ -67,9 +67,20 @@ export const AnnouncementsPage = () => {
     <div className="flex-1 flex flex-col">
       <TopBar
         title="Announcements & Bulletins"
-        subtitle="Official communications, study jam updates, and technical guidelines"
-        actions={
-          isAdmin ? (
+        subtitle={!isAdmin ? 'Official communications, study jam updates, and technical guidelines' : undefined}
+      />
+
+      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-5xl w-full">
+        {isAdmin && (
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <h1 className="font-['Manrope'] text-2xl md:text-[30px] font-extrabold tracking-[-0.03em] text-[#172B24] leading-tight">
+                Announcements
+              </h1>
+              <p className="mt-1 text-xs text-[#64756B]">
+                Publish official communications, study jam updates, and technical guidelines.
+              </p>
+            </div>
             <Button
               variant="primary"
               size="sm"
@@ -78,11 +89,8 @@ export const AnnouncementsPage = () => {
             >
               Post Announcement
             </Button>
-          ) : null
-        }
-      />
-
-      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-5xl">
+          </div>
+        )}
         {loading ? (
           <LoadingSpinner text="Loading announcements..." />
         ) : announcements.length === 0 ? (

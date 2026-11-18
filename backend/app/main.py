@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
 import json
+import hashlib
 
 from app.config import settings
 from app.database import engine, Base
@@ -147,12 +148,200 @@ def _ensure_phase1_schema_and_roles():
                         )
 
 
+def _ensure_phase3_resource_schema(target_engine=None):
+    """Idempotent Phase 3B resource schema migration & deterministic legacy session resource ID backfill.
+    - Adds uploaded_by to curriculum_resources.
+    - Allows phase_number = NULL (genuinely standalone resources) and widens file_type to VARCHAR(150).
+    - Supports both SQLite (atomic copy-verify-swap inside a transaction) and PostgreSQL (in-place ALTER).
+    - Deterministically backfills missing `id` values on legacy learning_sessions.resources entries once.
+    """
+    eng = target_engine or engine
+    inspector = inspect(eng)
+    tables = set(inspector.get_table_names())
+    dialect = eng.dialect.name
+
+    with eng.begin() as conn:
+        if "curriculum_resources" in tables:
+            cols_info = {c["name"]: c for c in inspector.get_columns("curriculum_resources")}
+            col_names = set(cols_info.keys())
+
+            if "uploaded_by" not in col_names:
+                conn.execute(text("ALTER TABLE curriculum_resources ADD COLUMN uploaded_by INTEGER"))
+                col_names.add("uploaded_by")
+
+            phase_col = cols_info.get("phase_number")
+            phase_is_not_null = phase_col is not None and not phase_col.get("nullable", True)
+            file_type_col = cols_info.get("file_type")
+            file_type_len = getattr(file_type_col["type"], "length", None) if file_type_col else None
+            needs_type_widen = file_type_len is not None and file_type_len < 150
+
+            if phase_is_not_null or needs_type_widen:
+                if dialect == "postgresql":
+                    if phase_is_not_null:
+                        conn.execute(text("ALTER TABLE curriculum_resources ALTER COLUMN phase_number DROP NOT NULL"))
+                        conn.execute(text("ALTER TABLE curriculum_resources ALTER COLUMN phase_number DROP DEFAULT"))
+                    if needs_type_widen:
+                        conn.execute(text("ALTER TABLE curriculum_resources ALTER COLUMN file_type TYPE VARCHAR(150)"))
+                elif dialect == "sqlite":
+                    # Atomic SQLite schema evolution with strict row-count verification & transactional rollback
+                    old_count = conn.execute(text("SELECT COUNT(*) FROM curriculum_resources")).scalar()
+                    conn.execute(text("DROP TABLE IF EXISTS curriculum_resources__v3_tmp"))
+                    conn.execute(
+                        text(
+                            """
+                            CREATE TABLE curriculum_resources__v3_tmp (
+                                id INTEGER NOT NULL PRIMARY KEY,
+                                domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+                                phase_number INTEGER NULL,
+                                week_number INTEGER NULL,
+                                session_id INTEGER NULL REFERENCES learning_sessions(id) ON DELETE SET NULL,
+                                title VARCHAR(255) NOT NULL,
+                                description TEXT NULL,
+                                resource_type VARCHAR(50) NOT NULL DEFAULT 'document',
+                                file_url VARCHAR(512) NULL,
+                                file_name VARCHAR(255) NULL,
+                                file_type VARCHAR(150) NULL,
+                                file_size_bytes BIGINT NULL,
+                                external_url VARCHAR(512) NULL,
+                                uploaded_by INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+                                is_mandatory BOOLEAN NOT NULL DEFAULT 1,
+                                is_published BOOLEAN NOT NULL DEFAULT 1,
+                                is_archived BOOLEAN NOT NULL DEFAULT 0,
+                                order_index INTEGER NOT NULL DEFAULT 0,
+                                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                            )
+                            """
+                        )
+                    )
+                    copy_cols = [
+                        "id", "domain_id", "phase_number", "week_number", "session_id",
+                        "title", "description", "resource_type", "file_url", "file_name",
+                        "file_type", "file_size_bytes", "external_url", "uploaded_by",
+                        "is_mandatory", "is_published", "is_archived", "order_index",
+                        "created_at", "updated_at",
+                    ]
+                    cols_sql = ", ".join(copy_cols)
+                    conn.execute(
+                        text(
+                            f"INSERT INTO curriculum_resources__v3_tmp ({cols_sql}) "
+                            f"SELECT {cols_sql} FROM curriculum_resources"
+                        )
+                    )
+                    new_count = conn.execute(text("SELECT COUNT(*) FROM curriculum_resources__v3_tmp")).scalar()
+                    if new_count != old_count:
+                        raise RuntimeError(
+                            f"Migration integrity check failed for curriculum_resources: expected {old_count} rows, copied {new_count}"
+                        )
+                    conn.execute(text("DROP TABLE curriculum_resources"))
+                    conn.execute(text("ALTER TABLE curriculum_resources__v3_tmp RENAME TO curriculum_resources"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_curriculum_resources_domain_id ON curriculum_resources (domain_id)"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_curriculum_resources_session_id ON curriculum_resources (session_id)"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_curriculum_resources_uploaded_by ON curriculum_resources (uploaded_by)"))
+
+        # Deterministic one-time backfill for legacy learning_sessions.resources entries missing an `id`
+        if "learning_sessions" in tables:
+            rows = conn.execute(text("SELECT id, resources FROM learning_sessions")).fetchall()
+            backfilled_total = 0
+            backfilled_details = []
+            for sess_id, raw_res in rows:
+                if not raw_res:
+                    continue
+                if isinstance(raw_res, str):
+                    try:
+                        res_list = json.loads(raw_res)
+                    except Exception:
+                        continue
+                elif isinstance(raw_res, list):
+                    res_list = list(raw_res)
+                else:
+                    continue
+
+                changed = False
+                new_list = []
+                for idx, item in enumerate(res_list):
+                    if isinstance(item, dict) and not item.get("id"):
+                        entry = dict(item)
+                        seed = f"legacy_session_res:{sess_id}:{idx}:{entry.get('title', '')}:{entry.get('url', '')}:{entry.get('stored_path', '')}"
+                        stable_id = f"res_{hashlib.sha1(seed.encode('utf-8')).hexdigest()[:12]}"
+                        entry["id"] = stable_id
+                        if not entry.get("type"):
+                            entry["type"] = "document" if entry.get("stored_path") else "link"
+                        if not entry.get("status"):
+                            entry["status"] = "published" if entry.get("is_published", True) is not False else "draft"
+                        if "is_published" not in entry:
+                            entry["is_published"] = entry["status"] == "published"
+                        if "is_archived" not in entry:
+                            entry["is_archived"] = False
+                        new_list.append(entry)
+                        changed = True
+                        backfilled_total += 1
+                        backfilled_details.append({"session_id": sess_id, "id": stable_id, "title": entry.get("title")})
+                    else:
+                        new_list.append(item)
+
+                if changed:
+                    conn.execute(
+                        text("UPDATE learning_sessions SET resources = :res WHERE id = :sid"),
+                        {"res": json.dumps(new_list), "sid": sess_id},
+                    )
+
+            if backfilled_total > 0 and "audit_logs" in tables:
+                conn.execute(
+                    text(
+                        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) "
+                        "VALUES (NULL, 'BACKFILL_LEGACY_SESSION_RESOURCE_IDS', 'learning_session', NULL, :details)"
+                    ),
+                    {"details": json.dumps({"count": backfilled_total, "items": backfilled_details})},
+                )
+
+
+def _ensure_badge_management_schema():
+    """Idempotent additive migration for dedicated Badge Management & Artwork columns."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if "badges" not in tables:
+        return
+
+    cols = {c["name"] for c in inspector.get_columns("badges")}
+    with engine.begin() as conn:
+        if "category" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN category VARCHAR(100) NOT NULL DEFAULT 'Technical Milestone'"))
+        if "skill_competency" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN skill_competency VARCHAR(255)"))
+        if "criteria" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN criteria TEXT"))
+        if "difficulty_level" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN difficulty_level VARCHAR(50) NOT NULL DEFAULT 'Beginner'"))
+        if "status" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'published'"))
+        if "image_stored_path" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN image_stored_path VARCHAR(500)"))
+        if "image_original_name" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN image_original_name VARCHAR(255)"))
+        if "image_mime_type" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN image_mime_type VARCHAR(100)"))
+        if "image_size_bytes" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN image_size_bytes INTEGER"))
+        if "image_updated_at" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN image_updated_at TIMESTAMP"))
+        if "created_by" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN created_by INTEGER"))
+        if "updated_by" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN updated_by INTEGER"))
+        if "updated_at" not in cols:
+            conn.execute(text("ALTER TABLE badges ADD COLUMN updated_at TIMESTAMP"))
+            conn.execute(text("UPDATE badges SET updated_at = created_at WHERE updated_at IS NULL"))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: ensure tables exist and Firebase is initialized
     Base.metadata.create_all(bind=engine)
     _ensure_user_avatar_columns()
     _ensure_phase1_schema_and_roles()
+    _ensure_phase3_resource_schema()
+    _ensure_badge_management_schema()
     init_firebase()
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     yield

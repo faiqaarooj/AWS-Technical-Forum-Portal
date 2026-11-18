@@ -535,16 +535,25 @@ export const TasksListPage = () => {
             : (currentDomain ? `${currentDomain.name} Assignments` : 'Assigned Tasks')
         }
         subtitle={
-          isAdmin
+          !isAdmin
             ? (currentDomain
-                ? `Assign and track deliverables specifically for the ${currentDomain.name} workspace`
-                : 'Assign deliverables, upload requirement documents, and track student completion')
-            : (currentDomain
                 ? `Work through your required ${currentDomain.name} deliverables and to-dos`
                 : 'Track assignments, work through required to-dos, and submit deliverables')
+            : undefined
         }
-        actions={
-          isAdmin ? (
+      />
+
+      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl w-full">
+        {isAdmin && (
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <h1 className="font-['Manrope'] text-2xl md:text-[30px] font-extrabold tracking-[-0.03em] text-[#172B24] leading-tight">
+                {currentDomain ? `${currentDomain.name} Tasks` : 'Task Manager'}
+              </h1>
+              <p className="mt-1 text-xs text-[#64756B]">
+                Assign deliverables, attach requirement documents, and track student completion.
+              </p>
+            </div>
             <Button
               variant="primary"
               size="sm"
@@ -556,15 +565,11 @@ export const TasksListPage = () => {
                 });
                 setIsCreateOpen(true);
               }}
-              className="theme-btn-primary"
             >
               New Task
             </Button>
-          ) : null
-        }
-      />
-
-      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl">
+          </div>
+        )}
         {/* Domain Workspace Selector Bar */}
         <div className="p-3 rounded-2xl border border-[#E5EBE7] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex flex-wrap items-center gap-2">

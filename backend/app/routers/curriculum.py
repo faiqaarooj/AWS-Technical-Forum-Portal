@@ -42,16 +42,20 @@ from app.middleware.auth import (
     get_student_enrolled_domain_ids,
 )
 from app.services.task_progress_service import verify_student_task_access
-from app.services.file_service import save_upload, get_file_path, delete_file
+from app.services.file_service import (
+    save_upload,
+    get_file_path,
+    delete_file,
+    ALLOWED_RESOURCE_EXTENSIONS,
+    validate_external_url,
+)
+from app.services.audit_service import log_audit
 from app.config import settings
 
 router = APIRouter(prefix="/curriculum", tags=["Curriculum & Learning Journey"])
 
-ALLOWED_CURRICULUM_EXTENSIONS = {
-    ".pdf", ".docx", ".doc", ".pptx", ".ppt",
-    ".xlsx", ".xls", ".txt", ".md", ".zip",
-    ".png", ".jpg", ".jpeg", ".webp",
-}
+ALLOWED_CURRICULUM_EXTENSIONS = ALLOWED_RESOURCE_EXTENSIONS
+MAX_RESOURCE_FILE_SIZE = settings.MAX_RESOURCE_UPLOAD_BYTES
 
 check_admin_domain_access = require_domain_admin_access
 
@@ -111,19 +115,23 @@ class WeekUpdate(BaseModel):
 
 class ResourceLinkCreate(BaseModel):
     domain_id: int
-    phase_number: int = 1
+    phase_number: Optional[int] = None
     week_number: Optional[int] = None
     session_id: Optional[int] = None
     title: str
     description: Optional[str] = None
     resource_type: str = "link"
     external_url: str
-    is_mandatory: Optional[bool] = True
+    is_mandatory: Optional[bool] = False
     is_published: Optional[bool] = True
     order_index: Optional[int] = 0
 
 
 class ResourceUpdate(BaseModel):
+    domain_id: Optional[int] = None
+    phase_number: Optional[int] = None
+    week_number: Optional[int] = None
+    session_id: Optional[int] = None
     title: Optional[str] = None
     description: Optional[str] = None
     resource_type: Optional[str] = None
@@ -577,62 +585,182 @@ def delete_week(
 
 
 # ---------------------------------------------------------------------------
-# Resources Endpoints (Documents, Slides, Links, Guides)
+# Resources Endpoints (Documents, Slides, Links, Guides, Structured Files)
 # ---------------------------------------------------------------------------
+
+def _get_resource_task_references(db: Session, resource_id: int) -> List[Dict[str, Any]]:
+    """Find any non-archived tasks referencing this curriculum resource."""
+    ref_keys = [str(resource_id), f"curr_{resource_id}"]
+    tasks = (
+        db.query(Task)
+        .filter(Task.related_resource_id.in_(ref_keys), Task.is_archived == False)
+        .all()
+    )
+    return [{"id": t.id, "title": t.title} for t in tasks]
+
+
+def _is_file_referenced_elsewhere(db: Session, stored_path: str, exclude_resource_id: Optional[int] = None) -> bool:
+    """Check whether a stored physical file is still referenced by another curriculum or session resource."""
+    if not stored_path:
+        return False
+    q = db.query(CurriculumResource).filter(CurriculumResource.file_url == stored_path)
+    if exclude_resource_id is not None:
+        q = q.filter(CurriculumResource.id != exclude_resource_id)
+    if q.first() is not None:
+        return True
+    for sess in db.query(LearningSession).all():
+        for sr in (sess.resources or []):
+            if isinstance(sr, dict) and sr.get("stored_path") == stored_path:
+                return True
+    return False
+
+
+def _validate_resource_session_association(db: Session, domain_id: int, session_id: Optional[int]) -> Optional[LearningSession]:
+    """Ensure an optionally attached session exists and belongs to the same domain."""
+    if session_id is None:
+        return None
+    sess = db.query(LearningSession).filter(LearningSession.id == session_id).first()
+    if not sess:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Associated session not found.")
+    if sess.domain_id != domain_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Associated session must belong to the same domain as the resource.",
+        )
+    return sess
+
+
+def _serialize_curriculum_resource(r: CurriculumResource, task_refs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    refs = task_refs if task_refs is not None else []
+    res_status = "archived" if r.is_archived else ("published" if r.is_published else "draft")
+    is_standalone = (r.phase_number is None) and (r.week_number is None) and (r.session_id is None)
+    return {
+        "id": r.id,
+        "source": "curriculum",
+        "domain_id": r.domain_id,
+        "domain_name": r.domain.name if r.domain else None,
+        "phase_number": r.phase_number,
+        "week_number": r.week_number,
+        "session_id": r.session_id,
+        "session_title": r.session.title if r.session else None,
+        "title": r.title,
+        "description": r.description,
+        "resource_type": r.resource_type.value if hasattr(r.resource_type, "value") else str(r.resource_type),
+        "file_name": r.file_name,
+        "file_type": r.file_type,
+        "file_size_bytes": r.file_size_bytes,
+        "has_file": bool(r.file_url),
+        "external_url": r.external_url,
+        "preview_url": f"/api/v1/curriculum/resources/{r.id}/download" if r.file_url else None,
+        "download_url": f"/api/v1/curriculum/resources/{r.id}/download?download=true" if r.file_url else None,
+        "is_mandatory": r.is_mandatory,
+        "is_published": r.is_published,
+        "is_archived": r.is_archived,
+        "status": res_status,
+        "is_standalone": is_standalone,
+        "uploaded_by": r.uploaded_by,
+        "uploader_name": r.uploader.display_name if r.uploader else None,
+        "order_index": r.order_index,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        "task_references": refs,
+        "can_hard_delete": (not r.is_published) and (len(refs) == 0),
+    }
+
+
+@router.get("/resources/config")
+def get_resource_upload_config(
+    current_user: User = Depends(require_active),
+):
+    """Return actual backend-configured file upload limits and allowed formats."""
+    return {
+        "max_file_size_bytes": MAX_RESOURCE_FILE_SIZE,
+        "max_file_size_mb": round(MAX_RESOURCE_FILE_SIZE / (1024 * 1024)),
+        "allowed_extensions": sorted(ALLOWED_CURRICULUM_EXTENSIONS),
+    }
+
 
 @router.get("/resources")
 def list_resources(
-    domain_id: int = Query(...),
+    domain_id: Optional[int] = Query(None),
     phase_number: Optional[int] = Query(None),
     week_number: Optional[int] = Query(None),
     session_id: Optional[int] = Query(None),
+    resource_type: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    standalone_only: Optional[bool] = Query(None),
+    include_archived: bool = Query(False),
+    search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
-    """List curriculum resources with strict domain isolation."""
-    if current_user.role == UserRole.student:
-        if domain_id not in get_student_enrolled_domain_ids(current_user, db):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
-    else:
-        require_domain_admin_access(current_user, domain_id, db)
+    """List curriculum resources with strict domain isolation and rich filters."""
+    query = db.query(CurriculumResource)
 
-    query = db.query(CurriculumResource).filter(
-        CurriculumResource.domain_id == domain_id,
-        CurriculumResource.is_archived == False,
-    )
+    if current_user.role == UserRole.student:
+        enrolled_ids = get_student_enrolled_domain_ids(current_user, db)
+        if domain_id is not None:
+            if domain_id not in enrolled_ids:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
+            query = query.filter(CurriculumResource.domain_id == domain_id)
+        else:
+            if not enrolled_ids:
+                return []
+            query = query.filter(CurriculumResource.domain_id.in_(enrolled_ids))
+        query = query.filter(
+            CurriculumResource.is_published == True,
+            CurriculumResource.is_archived == False,
+        )
+    else:
+        auth_ids = get_authorized_domain_ids(current_user, db)
+        if domain_id is not None:
+            require_domain_admin_access(current_user, domain_id, db)
+            query = query.filter(CurriculumResource.domain_id == domain_id)
+        elif auth_ids is not None:
+            if not auth_ids:
+                return []
+            query = query.filter(CurriculumResource.domain_id.in_(auth_ids))
+
+        if status_filter == "archived":
+            query = query.filter(CurriculumResource.is_archived == True)
+        elif status_filter == "published":
+            query = query.filter(CurriculumResource.is_archived == False, CurriculumResource.is_published == True)
+        elif status_filter == "draft":
+            query = query.filter(CurriculumResource.is_archived == False, CurriculumResource.is_published == False)
+        elif not include_archived:
+            query = query.filter(CurriculumResource.is_archived == False)
+
     if phase_number is not None:
         query = query.filter(CurriculumResource.phase_number == phase_number)
     if week_number is not None:
         query = query.filter(CurriculumResource.week_number == week_number)
     if session_id is not None:
         query = query.filter(CurriculumResource.session_id == session_id)
+    if standalone_only:
+        query = query.filter(
+            CurriculumResource.phase_number.is_(None),
+            CurriculumResource.week_number.is_(None),
+            CurriculumResource.session_id.is_(None),
+        )
+    if resource_type:
+        try:
+            query = query.filter(CurriculumResource.resource_type == ResourceType(resource_type))
+        except ValueError:
+            pass
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        query = query.filter(
+            or_(
+                CurriculumResource.title.ilike(pattern),
+                CurriculumResource.description.ilike(pattern),
+                CurriculumResource.file_name.ilike(pattern),
+            )
+        )
 
-    if current_user.role == UserRole.student:
-        query = query.filter(CurriculumResource.is_published == True)
-
-    resources = query.order_by(CurriculumResource.order_index, CurriculumResource.id).all()
+    resources = query.order_by(CurriculumResource.created_at.desc(), CurriculumResource.id.desc()).all()
 
     return [
-        {
-            "id": r.id,
-            "domain_id": r.domain_id,
-            "phase_number": r.phase_number,
-            "week_number": r.week_number,
-            "session_id": r.session_id,
-            "session_title": r.session.title if r.session else None,
-            "title": r.title,
-            "description": r.description,
-            "resource_type": r.resource_type.value if hasattr(r.resource_type, "value") else str(r.resource_type),
-            "file_name": r.file_name,
-            "file_type": r.file_type,
-            "file_size_bytes": r.file_size_bytes,
-            "has_file": bool(r.file_url),
-            "external_url": r.external_url,
-            "is_mandatory": r.is_mandatory,
-            "is_published": r.is_published,
-            "order_index": r.order_index,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
-        }
+        _serialize_curriculum_resource(r, _get_resource_task_references(db, r.id))
         for r in resources
     ]
 
@@ -643,8 +771,23 @@ def create_link_resource(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Admin adds an external link or guide resource."""
+    """Admin adds an external link resource (standalone or optionally linked to phase/week/session)."""
     check_admin_domain_access(admin, res_data.domain_id, db)
+
+    if not res_data.title or not res_data.title.strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resource title is required.")
+
+    try:
+        safe_url = validate_external_url(res_data.external_url)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+    _validate_resource_session_association(db, res_data.domain_id, res_data.session_id)
+
+    try:
+        rtype = ResourceType(res_data.resource_type)
+    except ValueError:
+        rtype = ResourceType.link
 
     res = CurriculumResource(
         domain_id=res_data.domain_id,
@@ -652,57 +795,86 @@ def create_link_resource(
         week_number=res_data.week_number,
         session_id=res_data.session_id,
         title=res_data.title.strip(),
-        description=res_data.description,
-        resource_type=ResourceType.link,
-        external_url=res_data.external_url.strip(),
-        is_mandatory=res_data.is_mandatory if res_data.is_mandatory is not None else True,
-        is_published=res_data.is_published if res_data.is_published is not None else True,
+        description=(res_data.description or "").strip() or None,
+        resource_type=rtype,
+        external_url=safe_url,
+        uploaded_by=admin.id,
+        is_mandatory=bool(res_data.is_mandatory) if res_data.is_mandatory is not None else False,
+        is_published=bool(res_data.is_published) if res_data.is_published is not None else True,
         order_index=res_data.order_index or 0,
     )
     db.add(res)
+    db.flush()
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="CREATE_RESOURCE_LINK",
+        entity_type="curriculum_resource",
+        entity_id=res.id,
+        details={
+            "title": res.title,
+            "domain_id": res.domain_id,
+            "phase_number": res.phase_number,
+            "week_number": res.week_number,
+            "session_id": res.session_id,
+            "is_published": res.is_published,
+        },
+    )
     db.commit()
     db.refresh(res)
 
-    return {"message": "Resource created successfully.", "resource_id": res.id}
+    return {
+        "message": "Resource created successfully.",
+        "resource_id": res.id,
+        "resource": _serialize_curriculum_resource(res),
+    }
 
 
 @router.post("/resources/upload", status_code=status.HTTP_201_CREATED)
 async def upload_document_resource(
     domain_id: int = Form(...),
-    phase_number: int = Form(1),
+    phase_number: Optional[int] = Form(None),
     week_number: Optional[int] = Form(None),
     session_id: Optional[int] = Form(None),
     title: str = Form(...),
     description: Optional[str] = Form(None),
-    resource_type: str = Form("document"),  # document, slide, code
-    is_mandatory: bool = Form(True),
+    resource_type: str = Form("document"),
+    is_mandatory: bool = Form(False),
     is_published: bool = Form(True),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Admin uploads a document, slide, or code archive resource."""
+    """Admin uploads a learning document, slide, image, archive, or structured text file."""
     check_admin_domain_access(admin, domain_id, db)
 
-    # Validate file extension & size
+    if not title or not title.strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resource title is required.")
+
+    _validate_resource_session_association(db, domain_id, session_id)
+
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_CURRICULUM_EXTENSIONS:
         raise HTTPException(
-            status_code=400,
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CURRICULUM_EXTENSIONS))}",
         )
 
-    contents = await file.read()
-    if len(contents) > 50 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File exceeds maximum allowed size of 50 MB.")
-
-    await file.seek(0)
-    file_info = await save_upload(file, subfolder=f"curriculum_domain_{domain_id}")
+    try:
+        file_info = await save_upload(
+            file,
+            subfolder=f"curriculum_domain_{domain_id}",
+            max_bytes=MAX_RESOURCE_FILE_SIZE,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
 
     try:
         rtype = ResourceType(resource_type)
     except ValueError:
         rtype = ResourceType.document
+
+    mime = file_info.get("mime_type") or file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream"
 
     res = CurriculumResource(
         domain_id=domain_id,
@@ -710,37 +882,53 @@ async def upload_document_resource(
         week_number=week_number,
         session_id=session_id,
         title=title.strip(),
-        description=description,
+        description=(description or "").strip() or None,
         resource_type=rtype,
         file_url=file_info["stored_path"],
         file_name=file_info["original_name"],
-        file_type=file_info.get("mime_type") or file.content_type or mimetypes.guess_type(file.filename)[0],
-        file_size_bytes=file_info.get("size_bytes", len(contents)),
+        file_type=mime[:150],
+        file_size_bytes=file_info["size_bytes"],
+        uploaded_by=admin.id,
         is_mandatory=is_mandatory,
         is_published=is_published,
     )
     db.add(res)
+    db.flush()
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="UPLOAD_RESOURCE",
+        entity_type="curriculum_resource",
+        entity_id=res.id,
+        details={
+            "title": res.title,
+            "file_name": res.file_name,
+            "size_bytes": res.file_size_bytes,
+            "domain_id": res.domain_id,
+            "phase_number": res.phase_number,
+            "week_number": res.week_number,
+            "session_id": res.session_id,
+            "is_published": res.is_published,
+        },
+    )
     db.commit()
     db.refresh(res)
 
     return {
         "message": "Resource file uploaded successfully.",
-        "resource": {
-            "id": res.id,
-            "title": res.title,
-            "file_name": res.file_name,
-            "file_size_bytes": res.file_size_bytes,
-        }
+        "resource_id": res.id,
+        "resource": _serialize_curriculum_resource(res),
     }
 
 
 @router.get("/resources/{resource_id}/download")
 def download_resource(
     resource_id: int,
+    download: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_flexible),
 ):
-    """Secure download/preview of a curriculum resource file."""
+    """Secure in-app preview (inline) or download (attachment) of a curriculum resource file."""
     res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
     if not res or not res.file_url:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource file not found.")
@@ -761,6 +949,8 @@ def download_resource(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You must be an active student of this domain to access this resource.",
             )
+    else:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
     try:
         full_path = get_file_path(res.file_url)
@@ -769,11 +959,39 @@ def download_resource(
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical file not found on disk.")
 
-    media_type = res.file_type or mimetypes.guess_type(res.file_name or str(full_path))[0] or "application/octet-stream"
+    filename = res.file_name or os.path.basename(str(full_path))
+    ext = os.path.splitext(filename)[1].lower()
+    if ext == ".txt":
+        media_type = "text/plain; charset=utf-8"
+    elif ext == ".md":
+        media_type = "text/markdown; charset=utf-8"
+    elif ext == ".csv":
+        media_type = "text/csv; charset=utf-8"
+    elif ext == ".json":
+        media_type = "application/json; charset=utf-8"
+    elif ext in (".yaml", ".yml"):
+        media_type = "text/plain; charset=utf-8"
+    elif ext == ".pdf":
+        media_type = "application/pdf"
+    elif ext == ".docx":
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif ext == ".pptx":
+        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    elif ext == ".xlsx":
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        media_type = res.file_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+    disposition = "attachment" if download else "inline"
     return FileResponse(
         path=str(full_path),
         media_type=media_type,
-        filename=res.file_name or os.path.basename(str(full_path)),
+        filename=filename,
+        content_disposition_type=disposition,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
     )
 
 
@@ -784,7 +1002,7 @@ def update_resource(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Admin updates resource details."""
+    """Admin updates resource metadata, publication status, or optional learning associations."""
     res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
@@ -792,29 +1010,146 @@ def update_resource(
     check_admin_domain_access(admin, res.domain_id, db)
 
     update_dict = res_data.dict(exclude_unset=True)
+
+    target_domain_id = update_dict.get("domain_id", res.domain_id)
+    if target_domain_id != res.domain_id:
+        check_admin_domain_access(admin, target_domain_id, db)
+
+    target_session_id = update_dict.get("session_id", res.session_id)
+    _validate_resource_session_association(db, target_domain_id, target_session_id)
+
+    if "title" in update_dict:
+        if not update_dict["title"] or not update_dict["title"].strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resource title cannot be empty.")
+        update_dict["title"] = update_dict["title"].strip()
+
+    if "description" in update_dict and update_dict["description"] is not None:
+        update_dict["description"] = update_dict["description"].strip() or None
+
+    if "external_url" in update_dict and update_dict["external_url"] is not None:
+        try:
+            update_dict["external_url"] = validate_external_url(update_dict["external_url"])
+        except ValueError as ve:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
     if "resource_type" in update_dict and update_dict["resource_type"]:
         try:
             update_dict["resource_type"] = ResourceType(update_dict["resource_type"])
         except ValueError:
-            pass
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid resource_type value.")
 
     for key, value in update_dict.items():
         setattr(res, key, value)
 
     res.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="UPDATE_RESOURCE",
+        entity_type="curriculum_resource",
+        entity_id=res.id,
+        details={
+            "domain_id": res.domain_id,
+            "fields": sorted(update_dict.keys()),
+            "is_published": res.is_published,
+        },
+    )
     db.commit()
     db.refresh(res)
 
-    return {"message": "Resource updated successfully.", "resource_id": res.id}
+    return {
+        "message": "Resource updated successfully.",
+        "resource_id": res.id,
+        "resource": _serialize_curriculum_resource(res, _get_resource_task_references(db, res.id)),
+    }
 
 
-@router.delete("/resources/{resource_id}")
-def delete_resource(
+@router.post("/resources/{resource_id}/replace-file")
+async def replace_curriculum_resource_file(
+    resource_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Replace the physical file of an existing curriculum resource without changing its ID."""
+    res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
+
+    check_admin_domain_access(admin, res.domain_id, db)
+
+    if not res.file_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot replace file on an external link resource.")
+
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_CURRICULUM_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CURRICULUM_EXTENSIONS))}",
+        )
+
+    try:
+        file_info = await save_upload(
+            file,
+            subfolder=f"curriculum_domain_{res.domain_id}",
+            max_bytes=MAX_RESOURCE_FILE_SIZE,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+    old_path = res.file_url
+    old_name = res.file_name
+    task_refs = _get_resource_task_references(db, res.id)
+
+    # Preserve previous file on disk if referenced elsewhere or by active tasks
+    preserved_old = False
+    if old_path:
+        if task_refs or _is_file_referenced_elsewhere(db, old_path, exclude_resource_id=res.id):
+            preserved_old = True
+        else:
+            delete_file(old_path)
+
+    mime = file_info.get("mime_type") or file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream"
+    res.file_url = file_info["stored_path"]
+    res.file_name = file_info["original_name"]
+    res.file_type = mime[:150]
+    res.file_size_bytes = file_info["size_bytes"]
+    res.updated_at = datetime.now(timezone.utc)
+
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="REPLACE_RESOURCE_FILE",
+        entity_type="curriculum_resource",
+        entity_id=res.id,
+        details={
+            "domain_id": res.domain_id,
+            "previous_file_name": old_name,
+            "new_file_name": res.file_name,
+            "preserved_previous_file": preserved_old,
+        },
+    )
+    db.commit()
+    db.refresh(res)
+
+    return {
+        "message": "Resource file replaced successfully.",
+        "resource": _serialize_curriculum_resource(res, task_refs),
+        "task_warning": (
+            f"This resource is linked to {len(task_refs)} active task(s); the prior file version was preserved on disk."
+            if task_refs
+            else None
+        ),
+    }
+
+
+@router.patch("/resources/{resource_id}/archive")
+def archive_resource(
     resource_id: int,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Admin archives or removes a resource."""
+    """Safely archive a curriculum resource while preserving historical records and files."""
     res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
@@ -823,9 +1158,115 @@ def delete_resource(
 
     res.is_archived = True
     res.is_published = False
+    res.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="ARCHIVE_RESOURCE",
+        entity_type="curriculum_resource",
+        entity_id=res.id,
+        details={"title": res.title, "domain_id": res.domain_id},
+    )
     db.commit()
+    db.refresh(res)
+    return {
+        "message": "Resource archived safely.",
+        "resource": _serialize_curriculum_resource(res, _get_resource_task_references(db, res.id)),
+    }
 
-    return {"message": "Resource archived successfully."}
+
+@router.patch("/resources/{resource_id}/restore")
+def restore_resource(
+    resource_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Restore an archived curriculum resource as Draft (requires explicit publish)."""
+    res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
+
+    check_admin_domain_access(admin, res.domain_id, db)
+
+    res.is_archived = False
+    res.is_published = False
+    res.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="RESTORE_RESOURCE",
+        entity_type="curriculum_resource",
+        entity_id=res.id,
+        details={"title": res.title, "domain_id": res.domain_id},
+    )
+    db.commit()
+    db.refresh(res)
+    return {
+        "message": "Resource restored as draft.",
+        "resource": _serialize_curriculum_resource(res, _get_resource_task_references(db, res.id)),
+    }
+
+
+@router.delete("/resources/{resource_id}")
+def delete_resource(
+    resource_id: int,
+    permanent: bool = Query(False),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Archive a resource by default; permanently delete ONLY if unused draft with zero references."""
+    res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
+
+    check_admin_domain_access(admin, res.domain_id, db)
+
+    if not permanent:
+        res.is_archived = True
+        res.is_published = False
+        res.updated_at = datetime.now(timezone.utc)
+        log_audit(
+            db,
+            actor_id=admin.id,
+            action="ARCHIVE_RESOURCE",
+            entity_type="curriculum_resource",
+            entity_id=res.id,
+            details={"title": res.title, "domain_id": res.domain_id},
+        )
+        db.commit()
+        return {"message": "Resource archived successfully."}
+
+    # Permanent delete strictly requires unpublished draft/archived state AND zero references
+    task_refs = _get_resource_task_references(db, res.id)
+    if task_refs:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot permanently delete a resource linked to active tasks. Archive it instead.",
+        )
+    if res.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Published resources cannot be permanently deleted. Unpublish or archive it instead.",
+        )
+
+    old_path = res.file_url
+    title = res.title
+    domain_id = res.domain_id
+
+    if old_path and not _is_file_referenced_elsewhere(db, old_path, exclude_resource_id=res.id):
+        delete_file(old_path)
+
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="DELETE_RESOURCE_PERMANENT",
+        entity_type="curriculum_resource",
+        entity_id=res.id,
+        details={"title": title, "domain_id": domain_id},
+    )
+    db.delete(res)
+    db.commit()
+    return {"message": "Unused draft resource permanently deleted."}
 
 
 # ---------------------------------------------------------------------------
@@ -1346,7 +1787,7 @@ def get_student_journey(
                     if not isinstance(sr, dict):
                         continue
                     if current_user.role == UserRole.student and (
-                        sr.get("status") == "draft" or sr.get("is_published") is False
+                        sr.get("is_archived", False) or sr.get("status") == "draft" or sr.get("is_published") is False
                     ):
                         continue
                     pub_s_res.append(sr)
@@ -1428,7 +1869,8 @@ def get_student_journey(
                     "file_name": r.file_name,
                     "file_type": r.file_type,
                     "file_size_bytes": r.file_size_bytes,
-                    "download_url": f"/api/v1/curriculum/resources/{r.id}/download" if r.file_url else None,
+                    "preview_url": f"/api/v1/curriculum/resources/{r.id}/download" if r.file_url else None,
+                    "download_url": f"/api/v1/curriculum/resources/{r.id}/download?download=true" if r.file_url else None,
                     "external_url": r.external_url,
                     "is_mandatory": r.is_mandatory,
                     "source": "curriculum",
@@ -1554,11 +1996,45 @@ def get_student_journey(
             "projects": project_items,
         })
 
+    # Collect published, non-archived CurriculumResources not placed inside a published week
+    # (genuinely standalone resources with phase_number=None or phase-only resources with week_number=None)
+    placed_resource_ids = set()
+    for ph in phase_list:
+        for wk in ph.get("weeks", []):
+            for item in wk.get("resources", []):
+                if item.get("source") == "curriculum":
+                    placed_resource_ids.add(item.get("id"))
+
+    standalone_resources = [
+        {
+            "id": r.id,
+            "title": r.title,
+            "description": r.description,
+            "resource_type": r.resource_type.value if hasattr(r.resource_type, "value") else str(r.resource_type),
+            "file_name": r.file_name,
+            "file_type": r.file_type,
+            "file_size_bytes": r.file_size_bytes,
+            "preview_url": f"/api/v1/curriculum/resources/{r.id}/download" if r.file_url else None,
+            "download_url": f"/api/v1/curriculum/resources/{r.id}/download?download=true" if r.file_url else None,
+            "external_url": r.external_url,
+            "phase_number": r.phase_number,
+            "week_number": r.week_number,
+            "session_id": r.session_id,
+            "session_title": r.session.title if r.session else None,
+            "is_mandatory": r.is_mandatory,
+            "is_standalone": (r.phase_number is None and r.week_number is None and r.session_id is None),
+            "source": "curriculum",
+        }
+        for r in resources
+        if r.id not in placed_resource_ids
+    ]
+
     return {
         "domain_id": domain.id,
         "domain_name": domain.name,
         "domain_code": domain.code,
         "phases": phase_list,
+        "standalone_resources": standalone_resources,
     }
 
 

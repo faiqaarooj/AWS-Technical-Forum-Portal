@@ -60,7 +60,8 @@ export const studentsAPI = {
   previewCSV: (formData) => api.post('/students/preview-csv', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   }),
-  confirmBulkImport: (students) => api.post('/students/confirm-bulk-import', { students }),
+  confirmBulkImport: (students, domainId = null) =>
+    api.post('/students/confirm-bulk-import', { students, domain_id: domainId }),
 };
 
 export const teamsAPI = {
@@ -68,6 +69,7 @@ export const teamsAPI = {
   create: (data) => api.post('/teams', data),
   get: (id) => api.get(`/teams/${id}`),
   update: (id, data) => api.put(`/teams/${id}`, data),
+  delete: (id) => api.delete(`/teams/${id}`),
   addMember: (teamId, studentProfileId) => api.post(`/teams/${teamId}/members`, { student_profile_id: studentProfileId }),
   removeMember: (teamId, profileId) => api.delete(`/teams/${teamId}/members/${profileId}`),
 };
@@ -140,21 +142,26 @@ export const sessionsAPI = {
 };
 
 export const sessionResourcesAPI = {
-  upload: (sessionId, formData) =>
+  listAll: (params) => api.get('/sessions/resources', { params }),
+  upload: (sessionId, formData, config = {}) =>
     api.post(`/sessions/${sessionId}/resources/upload`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      ...config,
     }),
   createLink: (sessionId, data) => api.post(`/sessions/${sessionId}/resources/link`, data),
   update: (sessionId, resourceId, data) => api.put(`/sessions/${sessionId}/resources/${resourceId}`, data),
-  replaceFile: (sessionId, resourceId, formData) =>
+  replaceFile: (sessionId, resourceId, formData, config = {}) =>
     api.post(`/sessions/${sessionId}/resources/${resourceId}/replace-file`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      ...config,
     }),
   delete: (sessionId, resourceId) => api.delete(`/sessions/${sessionId}/resources/${resourceId}`),
   getFileUrl: (sessionId, resourceId, download = false) => {
     const token = localStorage.getItem('hub_token') || '';
     return `/api/v1/sessions/${sessionId}/resources/${resourceId}/file?token=${encodeURIComponent(token)}${download ? '&download=true' : ''}`;
   },
+  fetchTextContent: (sessionId, resourceId) =>
+    api.get(`/sessions/${sessionId}/resources/${resourceId}/file`, { responseType: 'text' }),
   downloadFile: async (sessionId, resourceId, filename) => {
     const res = await api.get(`/sessions/${sessionId}/resources/${resourceId}/file?download=true`, {
       responseType: 'blob',
@@ -170,8 +177,41 @@ export const sessionResourcesAPI = {
   },
 };
 
+export const resolveBadgeArtworkUrl = (artworkUrl) => {
+  if (!artworkUrl || typeof artworkUrl !== 'string') return null;
+  if (artworkUrl.startsWith('blob:') || artworkUrl.startsWith('data:')) {
+    return artworkUrl;
+  }
+  if (artworkUrl.startsWith('/api/v1/badges/verify/')) {
+    return artworkUrl;
+  }
+  if (artworkUrl.startsWith('/api/')) {
+    const token =
+      typeof window !== 'undefined'
+        ? localStorage.getItem('hub_token') || localStorage.getItem('token') || ''
+        : '';
+    if (!token || artworkUrl.includes('token=')) return artworkUrl;
+    const sep = artworkUrl.includes('?') ? '&' : '?';
+    return `${artworkUrl}${sep}token=${encodeURIComponent(token)}`;
+  }
+  return artworkUrl;
+};
+
 export const badgesAPI = {
   list: (params) => api.get('/badges', { params }),
+  get: (id) => api.get(`/badges/${id}`),
+  create: (formData) =>
+    api.post('/badges', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  update: (id, data) => api.put(`/badges/${id}`, data),
+  uploadArtwork: (id, formData) =>
+    api.post(`/badges/${id}/artwork`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  updateStatus: (id, status) => api.patch(`/badges/${id}/status`, { status }),
+  delete: (id) => api.delete(`/badges/${id}`),
+  getAwards: (params) => api.get('/badges/awards', { params }),
   getMyBadges: () => api.get('/badges/my-badges'),
   getEligibleStudents: (domainId) => api.get(`/badges/domain/${domainId}/eligible`),
   awardBadge: (data) => api.post('/badges/award', data),
@@ -186,6 +226,10 @@ export const adminsAPI = {
   delete: (id) => api.delete(`/admins/${id}`),
 };
 
+export const auditLogsAPI = {
+  list: (params) => api.get('/audit-logs', { params }),
+};
+
 export const curriculumAPI = {
   listPhases: (params) => api.get('/curriculum/phases', { params }),
   createPhase: (data) => api.post('/curriculum/phases', data),
@@ -197,16 +241,43 @@ export const curriculumAPI = {
   updateWeek: (id, data) => api.put(`/curriculum/weeks/${id}`, data),
   deleteWeek: (id) => api.delete(`/curriculum/weeks/${id}`),
 
+  getResourceConfig: () => api.get('/curriculum/resources/config'),
   listResources: (params) => api.get('/curriculum/resources', { params }),
   createLinkResource: (data) => api.post('/curriculum/resources/link', data),
-  uploadResource: (formData) => api.post('/curriculum/resources/upload', formData, {
+  uploadResource: (formData, config = {}) => api.post('/curriculum/resources/upload', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
+    ...config,
   }),
   updateResource: (id, data) => api.put(`/curriculum/resources/${id}`, data),
-  deleteResource: (id) => api.delete(`/curriculum/resources/${id}`),
-  getResourceDownloadUrl: (id) => {
+  replaceResourceFile: (id, formData, config = {}) => api.post(`/curriculum/resources/${id}/replace-file`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    ...config,
+  }),
+  archiveResource: (id) => api.patch(`/curriculum/resources/${id}/archive`),
+  restoreResource: (id) => api.patch(`/curriculum/resources/${id}/restore`),
+  deleteResource: (id, permanent = false) => api.delete(`/curriculum/resources/${id}`, { params: { permanent } }),
+  getResourcePreviewUrl: (id) => {
     const token = localStorage.getItem('hub_token') || '';
     return `/api/v1/curriculum/resources/${id}/download?token=${encodeURIComponent(token)}`;
+  },
+  getResourceDownloadUrl: (id, download = true) => {
+    const token = localStorage.getItem('hub_token') || '';
+    return `/api/v1/curriculum/resources/${id}/download?token=${encodeURIComponent(token)}${download ? '&download=true' : ''}`;
+  },
+  fetchResourceTextContent: (id) =>
+    api.get(`/curriculum/resources/${id}/download`, { responseType: 'text' }),
+  downloadResourceFile: async (id, filename) => {
+    const res = await api.get(`/curriculum/resources/${id}/download?download=true`, {
+      responseType: 'blob',
+    });
+    const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', filename || 'resource');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
   },
 
   listProjects: (params) => api.get('/curriculum/projects', { params }),

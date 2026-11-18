@@ -4,16 +4,37 @@ import os
 import re
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 from fastapi import UploadFile
 from app.config import settings
 
-# Disallowed dangerous extensions that must never be stored or served
+# Disallowed dangerous/active extensions that must never be stored or served
 DANGEROUS_EXTENSIONS = {
     ".exe", ".bat", ".cmd", ".sh", ".bash", ".bin", ".com", ".vbs",
     ".js", ".jsx", ".ts", ".tsx", ".py", ".pyc", ".rb", ".php", ".phtml",
     ".cgi", ".pl", ".jar", ".war", ".msi", ".dll", ".so", ".dylib",
-    ".asp", ".aspx", ".jsp", ".htaccess", ".env", ".config"
+    ".asp", ".aspx", ".jsp", ".htaccess", ".env", ".config",
+    ".html", ".htm", ".xhtml", ".svg", ".svgz", ".swf", ".ps1",
 }
+
+# Approved allowlist for technical learning resources
+ALLOWED_RESOURCE_EXTENSIONS = {
+    ".pdf", ".docx", ".doc", ".pptx", ".ppt",
+    ".xlsx", ".xls", ".txt", ".md", ".csv",
+    ".json", ".yaml", ".yml", ".zip",
+    ".png", ".jpg", ".jpeg", ".webp",
+}
+
+
+def validate_external_url(url: str) -> str:
+    """Ensure external URLs strictly use HTTP or HTTPS with a valid host."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise ValueError("External URL is required.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("External URL must begin with http:// or https:// and include a valid domain.")
+    return cleaned
 
 
 def _ensure_upload_dir() -> Path:
@@ -71,10 +92,13 @@ def validate_file_content(content: bytes, filename: str) -> None:
     elif ext == ".webp":
         if len(content) < 12 or content[:4] != b"RIFF" or content[8:12] != b"WEBP":
             raise ValueError("Invalid WebP image format.")
-    elif ext in (".txt", ".md"):
-        # Plain text must not contain binary null bytes
+    elif ext in (".txt", ".md", ".csv", ".json", ".yaml", ".yml"):
+        # Plain text & structured text formats must not contain binary null bytes
         if b"\x00" in content[:4096]:
             raise ValueError("Invalid text file: Binary data detected.")
+    elif ext == ".zip":
+        if not (content.startswith(b"PK\x03\x04") or content.startswith(b"PK\x05\x06")):
+            raise ValueError("Invalid ZIP format: File content does not match ZIP archive signature.")
 
 
 async def save_upload(file: UploadFile, subfolder: str = "", max_bytes: int = None) -> dict:

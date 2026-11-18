@@ -21,6 +21,7 @@ import {
   dashboardAPI,
   announcementsAPI,
   sessionResourcesAPI,
+  curriculumAPI,
 } from '../../services/api';
 import { LoadingSpinner } from '../../components/common/StatCard';
 import UserAvatar from '../../components/common/UserAvatar';
@@ -126,12 +127,15 @@ export const StudentDashboard = () => {
   const [pageNumber, setPageNumber] = useState(1);
 
   const handleOpenDocument = (session, resource) => {
+    const isCurriculum = resource?.source === 'curriculum';
     const sessId = session?.id || resource?.session_id || resource?.sessionId;
-    const fileUrl = sessionResourcesAPI.getFileUrl(sessId, resource.id, false);
-    const filename = resource.filename || resource.original_name || resource.title || '';
+    const fileUrl = isCurriculum
+      ? curriculumAPI.getResourcePreviewUrl(resource.id)
+      : sessionResourcesAPI.getFileUrl(sessId, resource.id, false);
+    const filename = resource.filename || resource.file_name || resource.original_name || resource.title || '';
     const ext = filename.split('.').pop()?.toLowerCase();
     setPreviewDoc({
-      session: session || { id: sessId },
+      session: session || (sessId ? { id: sessId } : null),
       resource,
       url: fileUrl,
       ext,
@@ -144,8 +148,13 @@ export const StudentDashboard = () => {
   const handleDownloadDocument = async (session, resource) => {
     try {
       toast.loading('Downloading document...', { id: 'download' });
-      const sessId = session?.id || resource?.session_id || resource?.sessionId;
-      await sessionResourcesAPI.downloadFile(sessId, resource.id, resource.filename || resource.title);
+      const filename = resource.filename || resource.file_name || resource.title;
+      if (resource?.source === 'curriculum') {
+        await curriculumAPI.downloadResourceFile(resource.id, filename);
+      } else {
+        const sessId = session?.id || resource?.session_id || resource?.sessionId;
+        await sessionResourcesAPI.downloadFile(sessId, resource.id, filename);
+      }
       toast.success('Download complete!', { id: 'download' });
     } catch {
       toast.error('Download failed. Ensure you have proper permissions.', { id: 'download' });

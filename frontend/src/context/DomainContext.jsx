@@ -23,6 +23,7 @@ export const DomainProvider = ({ children }) => {
     if (!user) {
       setDomains([]);
       setAllDomains([]);
+      setCurrentDomain(null);
       return;
     }
 
@@ -49,16 +50,19 @@ export const DomainProvider = ({ children }) => {
 
       if (explicitlyAll) {
         setCurrentDomain(null);
+      } else if (availableDomains.length === 0) {
+        setCurrentDomain(null);
+        localStorage.removeItem('aws_hub_active_domain');
       } else if (currentDomain) {
-        const accessible = availableDomains.some((d) => d.id === currentDomain.id);
-        if (!accessible && availableDomains.length > 0) {
+        const matched = availableDomains.find((d) => d.id === currentDomain.id);
+        if (matched) {
+          setCurrentDomain(matched);
+        } else {
           const first = availableDomains[0];
           setCurrentDomain(first);
           localStorage.setItem('aws_hub_active_domain', JSON.stringify(first));
-        } else if (!accessible) {
-          setCurrentDomain(null);
         }
-      } else if (availableDomains.length > 0) {
+      } else {
         const first = availableDomains[0];
         setCurrentDomain(first);
         localStorage.setItem('aws_hub_active_domain', JSON.stringify(first));
@@ -76,15 +80,19 @@ export const DomainProvider = ({ children }) => {
 
   const selectDomain = (domain) => {
     const isGlobalAdmin = user?.role === 'super_admin' || user?.role === 'main_admin';
-    if (!domain && !isGlobalAdmin) {
+    if (!domain) {
+      if (!isGlobalAdmin) return;
+      setCurrentDomain(null);
+      localStorage.setItem('aws_hub_active_domain', '"all"');
       return;
     }
-    setCurrentDomain(domain);
-    if (domain) {
-      localStorage.setItem('aws_hub_active_domain', JSON.stringify(domain));
-    } else {
-      localStorage.setItem('aws_hub_active_domain', '"all"');
+    const allowed = (isGlobalAdmin && allDomains.length > 0 ? allDomains : domains);
+    const matched = allowed.find((d) => d.id === domain.id);
+    if (!matched) {
+      return;
     }
+    setCurrentDomain(matched);
+    localStorage.setItem('aws_hub_active_domain', JSON.stringify(matched));
   };
 
   return (

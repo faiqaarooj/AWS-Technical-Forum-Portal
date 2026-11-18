@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.models.team import Team
 from app.models.student_profile import StudentProfile
+from app.models.task_assignment import TaskAssignment
 from app.models.domain_membership import DomainMembership, MembershipStatus
 from app.models.user import User, UserRole
 from app.schemas.team import TeamCreate, TeamUpdate, TeamResponse
@@ -71,6 +72,7 @@ def list_teams(
     res = []
     for t in teams:
         members_count = db.query(StudentProfile).filter(StudentProfile.team_id == t.id).count()
+        task_assignments_count = db.query(TaskAssignment).filter(TaskAssignment.team_id == t.id).count()
         res.append({
             "id": t.id,
             "name": t.name,
@@ -78,6 +80,8 @@ def list_teams(
             "team_lead_id": t.team_lead_id,
             "team_lead_name": _resolve_lead_name(db, t.team_lead_id),
             "member_count": members_count,
+            "task_assignment_count": task_assignments_count,
+            "can_delete": members_count == 0 and task_assignments_count == 0,
             "created_at": t.created_at,
         })
     return res
@@ -272,3 +276,42 @@ def remove_member_from_team(
     )
     db.commit()
     return {"message": "Member removed from team"}
+
+
+@router.delete("/{team_id}")
+def delete_team(
+    team_id: int,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_main_or_super_admin),
+):
+    """Super Admin & Main Admin only: Safely delete an unused team with zero members and zero task assignments."""
+    team = db.query(Team).filter(Team.id == team_id).first()
+    if not team:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found")
+
+    member_count = db.query(StudentProfile).filter(StudentProfile.team_id == team_id).count()
+    if member_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot delete '{team.name}' because {member_count} student(s) are still assigned to it. Remove or reassign members first.",
+        )
+
+    assignment_count = db.query(TaskAssignment).filter(TaskAssignment.team_id == team_id).count()
+    if assignment_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot delete '{team.name}' because it is referenced by {assignment_count} historical task assignment(s).",
+        )
+
+    team_name = team.name
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="DELETE_TEAM",
+        entity_type="team",
+        entity_id=team.id,
+        details={"name": team_name},
+    )
+    db.delete(team)
+    db.commit()
+    return {"message": f"Team '{team_name}' deleted successfully."}

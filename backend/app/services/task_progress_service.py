@@ -165,8 +165,8 @@ def resolve_task_document(db: Session, task: Task) -> Optional[Dict[str, Any]]:
     for r in s_obj.resources:
         if not isinstance(r, dict) or r.get("id") != task.related_resource_id:
             continue
-        # Only expose published resources to students
-        if r.get("status", "published") != "published" or r.get("is_published", True) is False:
+        # Only expose published, non-archived resources to students
+        if r.get("is_archived", False) or r.get("status", "published") != "published" or r.get("is_published", True) is False:
             return None
 
         stored_path = r.get("stored_path")

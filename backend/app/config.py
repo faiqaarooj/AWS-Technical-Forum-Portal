@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = "dev-secret-key-change-in-production"
     FIREBASE_CREDENTIALS_PATH: str = ""
     UPLOAD_DIR: str = "./uploads"
+    MAX_RESOURCE_UPLOAD_BYTES: int = 50 * 1024 * 1024  # 50 MB
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
     GMAIL_CREDENTIALS_PATH: str = ""
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours

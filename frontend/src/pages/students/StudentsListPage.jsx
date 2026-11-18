@@ -138,17 +138,23 @@ export const StudentsListPage = () => {
     e.preventDefault();
     setInviteLoading(true);
     try {
-      await studentsAPI.resendInvitation ? null : null;
-      // Use authAPI.inviteStudent directly
       const payload = {
         email: inviteForm.email,
         full_name: inviteForm.full_name,
         student_id: inviteForm.student_id,
         phone: inviteForm.phone || null,
         team_id: inviteForm.team_id ? Number(inviteForm.team_id) : null,
+        domain_id: currentDomain?.id || null,
       };
-      await authAPI.inviteStudent(payload);
-      toast.success(`Invitation created for ${inviteForm.email}`);
+      const res = await authAPI.inviteStudent(payload);
+      if (res.data?.email_sent) {
+        toast.success(`Invitation email sent to ${inviteForm.email}`);
+      } else {
+        toast.error(
+          `Student account created, but email failed to send${res.data?.email_error ? `: ${res.data.email_error}` : '. Check Email Logs to retry.'}`,
+          { duration: 6000 }
+        );
+      }
       setIsInviteOpen(false);
       setInviteForm({ email: '', full_name: '', student_id: '', phone: '', team_id: '' });
       fetchStudents();
@@ -173,10 +179,18 @@ export const StudentsListPage = () => {
   const handleResend = async (profileId) => {
     try {
       const res = await studentsAPI.resendInvitation(profileId);
-      navigator.clipboard.writeText(window.location.origin + res.data.activation_url);
-      toast.success('New activation link generated and copied to clipboard!');
-    } catch {
-      toast.error('Failed to regenerate invitation link');
+      if (res.data?.email_sent) {
+        toast.success(res.data.message || 'Invitation email sent!');
+      } else {
+        toast.error(
+          res.data?.email_error
+            ? `Email delivery failed: ${res.data.email_error}`
+            : (res.data?.message || 'Invitation email delivery failed. Check Email Logs to retry.'),
+          { duration: 6000 }
+        );
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to resend invitation email');
     }
   };
 
@@ -204,8 +218,12 @@ export const StudentsListPage = () => {
     if (!csvPreview || !csvPreview.valid_rows?.length) return;
     setCsvLoading(true);
     try {
-      const res = await studentsAPI.confirmBulkImport(csvPreview.valid_rows);
-      toast.success(res.data.message);
+      const res = await studentsAPI.confirmBulkImport(csvPreview.valid_rows, currentDomain?.id || null);
+      if (res.data?.emails_failed > 0) {
+        toast.error(res.data.message, { duration: 6000 });
+      } else {
+        toast.success(res.data.message);
+      }
       setIsCSVOpen(false);
       setCsvPreview(null);
       setCsvFile(null);
@@ -219,11 +237,19 @@ export const StudentsListPage = () => {
 
   return (
     <div className="flex-1 flex flex-col">
-      <TopBar
-        title="Students Directory"
-        subtitle="Manage student builder accounts, team roles, and account provisioning"
-        actions={
-          <div className="flex items-center gap-2">
+      <TopBar title="Students" />
+
+      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl w-full">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="font-['Manrope'] text-2xl md:text-[30px] font-extrabold tracking-[-0.03em] text-[#172B24] leading-tight">
+              Students Directory
+            </h1>
+            <p className="mt-1 text-xs text-[#64756B]">
+              Manage student builder accounts, team roles, and domain enrollments.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="secondary"
               size="sm"
@@ -241,10 +267,7 @@ export const StudentsListPage = () => {
               Add Student
             </Button>
           </div>
-        }
-      />
-
-      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl">
+        </div>
         {/* Domain Workspace Selector Bar */}
         <div className="p-3 rounded-2xl border border-[#E5EBE7] bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex flex-wrap items-center gap-2">

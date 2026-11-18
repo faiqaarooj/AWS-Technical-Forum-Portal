@@ -114,11 +114,21 @@ export const VerifyBadgePage = () => {
               </button>
             </div>
 
-            {/* Badge Icon & Title */}
+            {/* Badge Artwork & Title */}
             <div className="text-center py-6">
-              <div className="w-20 h-20 rounded-2xl bg-[#E2F2E8] border-2 border-[#2F8052] text-[#2F8052] flex items-center justify-center mx-auto mb-4 shadow-sm">
-                <Award className="w-10 h-10" />
-              </div>
+              {data.artwork_url ? (
+                <div className="w-28 h-28 rounded-2xl bg-[#F7FAF8] border border-[#E5EBE7] p-2 flex items-center justify-center mx-auto mb-4 shadow-sm overflow-hidden">
+                  <img
+                    src={data.artwork_url}
+                    alt={data.badge_title}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-20 h-20 rounded-2xl bg-[#E2F2E8] border-2 border-[#2F8052] text-[#2F8052] flex items-center justify-center mx-auto mb-4 shadow-sm">
+                  <Award className="w-10 h-10" />
+                </div>
+              )}
               <span className="text-[10px] uppercase font-bold tracking-widest text-[#2F8052] px-2.5 py-1 rounded-md bg-[#E2F2E8] border border-[#E5EBE7]">
                 {data.domain_name}
               </span>

@@ -88,9 +88,20 @@ export const EventsPage = () => {
     <div className="flex-1 flex flex-col">
       <TopBar
         title="Events & Builder Workshops"
-        subtitle="Chapter technical forums, hands-on cloud labs, and hackathons"
-        actions={
-          isAdmin ? (
+        subtitle={!isAdmin ? 'Chapter technical forums, hands-on cloud labs, and hackathons' : undefined}
+      />
+
+      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-6xl w-full">
+        {isAdmin && (
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <h1 className="font-['Manrope'] text-2xl md:text-[30px] font-extrabold tracking-[-0.03em] text-[#172B24] leading-tight">
+                Events &amp; Workshops
+              </h1>
+              <p className="mt-1 text-xs text-[#64756B]">
+                Schedule technical forums, hands-on cloud labs, and community workshops.
+              </p>
+            </div>
             <Button
               variant="primary"
               size="sm"
@@ -99,11 +110,8 @@ export const EventsPage = () => {
             >
               Schedule Event
             </Button>
-          ) : null
-        }
-      />
-
-      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-6xl">
+          </div>
+        )}
         {loading ? (
           <LoadingSpinner text="Loading events..." />
         ) : events.length === 0 ? (

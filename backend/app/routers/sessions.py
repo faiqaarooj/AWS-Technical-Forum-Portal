@@ -24,19 +24,23 @@ from app.middleware.auth import (
     require_domain_admin_access,
 )
 from app.services.audit_service import log_audit
-from app.services.file_service import save_upload, get_file_path, delete_file
+from app.services.file_service import (
+    save_upload,
+    get_file_path,
+    delete_file,
+    ALLOWED_RESOURCE_EXTENSIONS,
+    validate_external_url,
+)
+from app.models.task import Task
+from app.models.curriculum import CurriculumPhase, CurriculumResource
 from app.config import settings
 
 check_admin_domain_access = require_domain_admin_access
 
 router = APIRouter(prefix="/sessions", tags=["Learning Sessions"])
 
-ALLOWED_DOCUMENT_EXTENSIONS = {
-    ".pdf", ".docx", ".doc", ".pptx", ".ppt",
-    ".xlsx", ".xls", ".txt", ".md", ".zip",
-    ".png", ".jpg", ".jpeg", ".webp"
-}
-MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
+ALLOWED_DOCUMENT_EXTENSIONS = ALLOWED_RESOURCE_EXTENSIONS
+MAX_FILE_SIZE = settings.MAX_RESOURCE_UPLOAD_BYTES
 
 
 def normalize_objectives(obj: Any) -> Optional[str]:
@@ -98,22 +102,32 @@ def normalize_resource_dict(r: Any, session: Optional[LearningSession] = None) -
 
 class SessionCreate(BaseModel):
     domain_id: int
+    phase_number: Optional[int] = 1
+    week_number: Optional[int] = 1
     session_number: int  # 1, 2, ...
     title: str
     description: Optional[str] = None
     scheduled_at: Optional[datetime] = None
+    duration_minutes: Optional[int] = None
+    agenda: Optional[str] = None
     objectives: Optional[Union[List[str], str]] = None
+    practical_activities: Optional[str] = None
     resources: Optional[List[Dict[str, Any]]] = []
     meeting_link: Optional[str] = None
     is_published: bool = True
 
 
 class SessionUpdate(BaseModel):
+    phase_number: Optional[int] = None
+    week_number: Optional[int] = None
     session_number: Optional[int] = None
     title: Optional[str] = None
     description: Optional[str] = None
     scheduled_at: Optional[datetime] = None
+    duration_minutes: Optional[int] = None
+    agenda: Optional[str] = None
     objectives: Optional[Union[List[str], str]] = None
+    practical_activities: Optional[str] = None
     resources: Optional[List[Dict[str, Any]]] = None
     meeting_link: Optional[str] = None
     is_published: Optional[bool] = None
@@ -133,7 +147,20 @@ class ResourceUpdate(BaseModel):
     url: Optional[str] = None
     is_mandatory: Optional[bool] = None
     status: Optional[str] = None  # "published" or "draft"
+    is_archived: Optional[bool] = None
     target_session_id: Optional[int] = None
+
+
+def _get_session_resource_task_refs(db: Session, resource_id: str) -> List[Dict[str, Any]]:
+    """Return active tasks referencing this session resource ID."""
+    if not resource_id:
+        return []
+    tasks = (
+        db.query(Task)
+        .filter(Task.related_resource_id == resource_id, Task.is_archived == False)
+        .all()
+    )
+    return [{"id": t.id, "title": t.title} for t in tasks]
 
 
 @router.get("/resources")
@@ -144,10 +171,12 @@ def list_learning_resources(
     resource_type: Optional[str] = Query(None, alias="type"),
     status_filter: Optional[str] = Query(None, alias="status"),
     is_mandatory: Optional[bool] = Query(None),
+    include_archived: bool = Query(False),
+    search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
-    """List all learning documents and links across sessions with domain isolation and publication status checks."""
+    """List all learning documents and links across sessions with domain isolation, archive & task reference awareness."""
     query = db.query(LearningSession).filter(LearningSession.is_archived == False)
     if phase_number is not None:
         query = query.filter(LearningSession.phase_number == phase_number)
@@ -184,19 +213,44 @@ def list_learning_resources(
 
     sessions = query.all()
     all_resources = []
+    q_text = search.strip().lower() if search and search.strip() else None
+
     for s in sessions:
         raw_resources = s.resources or []
         for r in raw_resources:
             normalized = normalize_resource_dict(r, session=s)
+            is_arch = bool(normalized.get("is_archived", False))
+            normalized["is_archived"] = is_arch
+            normalized["source"] = "session"
+            normalized["effective_status"] = "archived" if is_arch else ("published" if normalized.get("is_published", True) else "draft")
+
             if current_user.role == UserRole.student:
-                if normalized.get("status") != "published" or normalized.get("is_published") is False:
+                if is_arch or normalized.get("status") != "published" or normalized.get("is_published") is False:
                     continue
+            else:
+                if status_filter == "archived":
+                    if not is_arch:
+                        continue
+                elif status_filter in ("published", "draft"):
+                    if is_arch or normalized.get("effective_status") != status_filter:
+                        continue
+                elif not include_archived and is_arch:
+                    continue
+
             if resource_type and normalized.get("type") != resource_type:
-                continue
-            if status_filter and normalized.get("status") != status_filter:
                 continue
             if is_mandatory is not None and normalized.get("is_mandatory") != is_mandatory:
                 continue
+            if q_text:
+                hay = f"{normalized.get('title', '')} {normalized.get('description', '')} {normalized.get('filename', '')} {normalized.get('session_title', '')}".lower()
+                if q_text not in hay:
+                    continue
+
+            if current_user.is_admin:
+                refs = _get_session_resource_task_refs(db, normalized.get("id"))
+                normalized["task_references"] = refs
+                normalized["can_hard_delete"] = (not normalized.get("is_published", True)) and (len(refs) == 0)
+
             all_resources.append(normalized)
 
     return {"items": all_resources, "total": len(all_resources)}
@@ -205,17 +259,18 @@ def list_learning_resources(
 @router.get("")
 def list_sessions(
     domain_id: Optional[int] = Query(None),
-    phase_number: int = Query(1),
-    week_number: int = Query(1),
+    phase_number: Optional[int] = Query(None),
+    week_number: Optional[int] = Query(None),
     include_archived: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
     """List learning sessions with strict role & domain isolation."""
-    query = db.query(LearningSession).filter(
-        LearningSession.phase_number == phase_number,
-        LearningSession.week_number == week_number,
-    )
+    query = db.query(LearningSession)
+    if phase_number is not None:
+        query = query.filter(LearningSession.phase_number == phase_number)
+    if week_number is not None:
+        query = query.filter(LearningSession.week_number == week_number)
 
     if current_user.role == UserRole.student:
         enrolled_domain_ids = [
@@ -248,7 +303,28 @@ def list_sessions(
         elif auth_ids is not None:
             query = query.filter(LearningSession.domain_id.in_(auth_ids)) if auth_ids else query.filter(LearningSession.id == -1)
 
-    sessions = query.order_by(LearningSession.session_number.asc()).all()
+    sessions = query.order_by(
+        LearningSession.phase_number.asc(),
+        LearningSession.week_number.asc(),
+        LearningSession.session_number.asc(),
+    ).all()
+
+    # Map (domain_id, phase_number) -> phase title and session_id -> attached CurriculumResource count
+    phase_title_map = {
+        (p.domain_id, p.phase_number): p.title
+        for p in db.query(CurriculumPhase).filter(CurriculumPhase.is_archived == False).all()
+    }
+    session_ids = [s.id for s in sessions]
+    curr_res_counts = {}
+    if session_ids:
+        cr_q = db.query(CurriculumResource.session_id).filter(
+            CurriculumResource.session_id.in_(session_ids),
+            CurriculumResource.is_archived == False,
+        )
+        if current_user.role == UserRole.student:
+            cr_q = cr_q.filter(CurriculumResource.is_published == True)
+        for (sid_val,) in cr_q.all():
+            curr_res_counts[sid_val] = curr_res_counts.get(sid_val, 0) + 1
 
     items = []
     for s in sessions:
@@ -256,14 +332,22 @@ def list_sessions(
         raw_resources = s.resources or []
         normalized_resources = [normalize_resource_dict(r, session=s) for r in raw_resources]
 
-        # Students MUST NOT see draft or unpublished resources
+        # Students MUST NOT see draft, unpublished, or archived resources;
+        # Admins see active (non-archived) resources unless include_archived=True
         if current_user.role == UserRole.student:
             visible_resources = [
                 r for r in normalized_resources
-                if r.get("status") == "published" and r.get("is_published") is not False
+                if r.get("status") == "published" and r.get("is_published") is not False and not r.get("is_archived", False)
+            ]
+        elif not include_archived:
+            visible_resources = [
+                r for r in normalized_resources
+                if not r.get("is_archived", False)
             ]
         else:
             visible_resources = normalized_resources
+
+        total_attached_resources = len(visible_resources) + curr_res_counts.get(s.id, 0)
 
         items.append({
             "id": s.id,
@@ -271,17 +355,23 @@ def list_sessions(
             "domain_name": dom.name if dom else None,
             "domain_code": dom.code if dom else None,
             "phase_number": s.phase_number,
+            "phase_title": phase_title_map.get((s.domain_id, s.phase_number)),
             "week_number": s.week_number,
             "session_number": s.session_number,
             "title": s.title,
             "description": s.description,
             "scheduled_at": s.scheduled_at.isoformat() if s.scheduled_at else None,
+            "duration_minutes": s.duration_minutes,
+            "agenda": s.agenda,
+            "practical_activities": s.practical_activities,
             "objectives": parse_objectives_to_list(s.objectives),
             "objectives_text": s.objectives or "",
             "resources": visible_resources,
+            "resources_count": total_attached_resources,
             "meeting_link": s.meeting_link,
             "is_published": s.is_published,
             "created_at": s.created_at.isoformat() if s.created_at else None,
+            "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         })
 
     return {"items": items, "total": len(items)}
@@ -293,7 +383,7 @@ def create_session(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Domain Admin creates a session for Week 1."""
+    """Domain Admin creates a learning session connected to a phase & week."""
     check_admin_domain_access(admin_user, data.domain_id, db)
 
     if data.session_number < 1:
@@ -302,33 +392,40 @@ def create_session(
             detail="Session number must be at least 1.",
         )
 
-    # Check if session already exists for this domain and session number
+    target_phase = data.phase_number if data.phase_number is not None and data.phase_number >= 1 else 1
+    target_week = data.week_number if data.week_number is not None and data.week_number >= 1 else 1
+
+    # Check if an active (non-archived) session already exists for this domain, phase, week and session number
     existing = db.query(LearningSession).filter(
         LearningSession.domain_id == data.domain_id,
-        LearningSession.phase_number == 1,
-        LearningSession.week_number == 1,
+        LearningSession.phase_number == target_phase,
+        LearningSession.week_number == target_week,
         LearningSession.session_number == data.session_number,
+        LearningSession.is_archived == False,
     ).first()
 
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Session {data.session_number} already exists for this domain. Please edit the existing session.",
+            detail=f"Session {data.session_number} already exists for Phase {target_phase}, Week {target_week} in this domain.",
         )
 
     normalized_res = [normalize_resource_dict(r) for r in (data.resources or [])]
 
     session_obj = LearningSession(
         domain_id=data.domain_id,
-        phase_number=1,
-        week_number=1,
+        phase_number=target_phase,
+        week_number=target_week,
         session_number=data.session_number,
-        title=data.title,
-        description=data.description,
+        title=data.title.strip(),
+        description=(data.description or "").strip() or None,
         scheduled_at=data.scheduled_at,
+        duration_minutes=data.duration_minutes,
+        agenda=(data.agenda or "").strip() or None,
         objectives=normalize_objectives(data.objectives),
+        practical_activities=(data.practical_activities or "").strip() or None,
         resources=normalized_res,
-        meeting_link=data.meeting_link,
+        meeting_link=(data.meeting_link or "").strip() or None,
         is_published=data.is_published,
     )
     db.add(session_obj)
@@ -345,43 +442,55 @@ def update_session(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Domain Admin updates a Week 1 session."""
+    """Domain Admin updates a learning session without losing attached resources."""
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
     check_admin_domain_access(admin_user, session_obj.domain_id, db)
 
-    if data.session_number is not None:
-        if data.session_number < 1:
+    next_phase = data.phase_number if (data.phase_number is not None and data.phase_number >= 1) else session_obj.phase_number
+    next_week = data.week_number if (data.week_number is not None and data.week_number >= 1) else session_obj.week_number
+    next_num = data.session_number if data.session_number is not None else session_obj.session_number
+
+    if next_num < 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Session number must be at least 1.",
+        )
+
+    if (next_phase, next_week, next_num) != (session_obj.phase_number, session_obj.week_number, session_obj.session_number):
+        conflict = db.query(LearningSession).filter(
+            LearningSession.domain_id == session_obj.domain_id,
+            LearningSession.phase_number == next_phase,
+            LearningSession.week_number == next_week,
+            LearningSession.session_number == next_num,
+            LearningSession.is_archived == False,
+            LearningSession.id != session_id,
+        ).first()
+        if conflict:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Session number must be at least 1.",
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Session {next_num} already exists for Phase {next_phase}, Week {next_week} in this domain.",
             )
-        # Check collision with other sessions for the same domain
-        if data.session_number != session_obj.session_number:
-            conflict = db.query(LearningSession).filter(
-                LearningSession.domain_id == session_obj.domain_id,
-                LearningSession.phase_number == session_obj.phase_number,
-                LearningSession.week_number == session_obj.week_number,
-                LearningSession.session_number == data.session_number,
-                LearningSession.id != session_id,
-            ).first()
-            if conflict:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Session {data.session_number} already exists for this domain.",
-                )
-            session_obj.session_number = data.session_number
+        session_obj.phase_number = next_phase
+        session_obj.week_number = next_week
+        session_obj.session_number = next_num
 
     if data.title is not None:
-        session_obj.title = data.title
+        session_obj.title = data.title.strip()
     if data.description is not None:
-        session_obj.description = data.description
+        session_obj.description = data.description.strip() or None
     if data.scheduled_at is not None:
         session_obj.scheduled_at = data.scheduled_at
+    if data.duration_minutes is not None:
+        session_obj.duration_minutes = data.duration_minutes if data.duration_minutes > 0 else None
+    if data.agenda is not None:
+        session_obj.agenda = data.agenda.strip() or None
     if data.objectives is not None:
         session_obj.objectives = normalize_objectives(data.objectives)
+    if data.practical_activities is not None:
+        session_obj.practical_activities = data.practical_activities.strip() or None
     if data.resources is not None:
         # Reconcile resources preserving all server-side document metadata & stored paths
         existing_res = list(session_obj.resources or [])
@@ -433,9 +542,9 @@ def update_session(
                 if norm.get("id"):
                     reconciled_ids.add(norm["id"])
 
-        # Retain any existing document resources that were omitted from client payload
+        # Retain any existing document resources or archived historical resources omitted from client payload
         for existing in existing_res:
-            if isinstance(existing, dict) and existing.get("type") == "document":
+            if isinstance(existing, dict) and (existing.get("type") == "document" or existing.get("is_archived", False)):
                 if existing.get("id") and existing.get("id") not in reconciled_ids:
                     merged_resources.append(existing)
 
@@ -507,20 +616,13 @@ async def upload_session_resource(
             detail=f"Unsupported format '{ext}'. Allowed: PDF, DOCX, PPTX, XLSX, TXT, MD, ZIP, PNG, JPG.",
         )
 
-    # Save file to disk with strict validation
+    # Save file to disk with strict validation (including 50 MB limit)
     try:
-        file_info = await save_upload(file, subfolder=f"session_{session_id}")
+        file_info = await save_upload(file, subfolder=f"session_{session_id}", max_bytes=MAX_FILE_SIZE)
     except ValueError as ve:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(ve),
-        )
-
-    if file_info["size_bytes"] > MAX_FILE_SIZE:
-        delete_file(file_info["stored_path"])
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File exceeds maximum allowed size of 50 MB.",
         )
 
     res_id = f"res_{uuid.uuid4().hex[:12]}"
@@ -545,9 +647,12 @@ async def upload_session_resource(
         "domain_id": session_obj.domain_id,
         "domain_name": dom.name if dom else None,
         "parent_type": "session",
+        "uploaded_by": admin_user.id,
+        "uploader_name": admin_user.display_name,
         "is_mandatory": bool(is_mandatory),
         "status": pub_status,
         "is_published": (pub_status == "published"),
+        "is_archived": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -556,6 +661,14 @@ async def upload_session_resource(
     current_res.append(new_resource)
     session_obj.resources = current_res
     flag_modified(session_obj, "resources")
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="UPLOAD_SESSION_RESOURCE",
+        entity_type="learning_session",
+        entity_id=session_obj.id,
+        details={"resource_id": res_id, "title": new_resource["title"], "domain_id": session_obj.domain_id},
+    )
     db.commit()
 
     return {"message": "Document uploaded successfully", "resource": new_resource}
@@ -575,6 +688,11 @@ def add_session_link_resource(
 
     check_admin_domain_access(admin_user, session_obj.domain_id, db)
 
+    try:
+        safe_url = validate_external_url(data.url)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
     res_id = f"res_{uuid.uuid4().hex[:12]}"
     pub_status = "published" if data.status.lower() == "published" else "draft"
     dom = session_obj.domain
@@ -583,7 +701,7 @@ def add_session_link_resource(
         "id": res_id,
         "type": "link",
         "title": data.title.strip(),
-        "url": data.url.strip(),
+        "url": safe_url,
         "description": (data.description or "").strip(),
         "session_id": session_obj.id,
         "session_title": session_obj.title,
@@ -592,9 +710,12 @@ def add_session_link_resource(
         "domain_id": session_obj.domain_id,
         "domain_name": dom.name if dom else None,
         "parent_type": "session",
+        "uploaded_by": admin_user.id,
+        "uploader_name": admin_user.display_name,
         "is_mandatory": bool(data.is_mandatory),
         "status": pub_status,
         "is_published": (pub_status == "published"),
+        "is_archived": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -603,6 +724,14 @@ def add_session_link_resource(
     current_res.append(new_resource)
     session_obj.resources = current_res
     flag_modified(session_obj, "resources")
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="CREATE_SESSION_RESOURCE_LINK",
+        entity_type="learning_session",
+        entity_id=session_obj.id,
+        details={"resource_id": res_id, "title": new_resource["title"], "domain_id": session_obj.domain_id},
+    )
     db.commit()
 
     return {"message": "Resource link added successfully", "resource": new_resource}
@@ -616,7 +745,7 @@ def update_session_resource(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Edit resource title, description, URL, mandatory flag, or publication status."""
+    """Edit resource title, description, URL, mandatory flag, publication status, or archive state."""
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
@@ -628,18 +757,28 @@ def update_session_resource(
     updated_resource = None
 
     for i, r in enumerate(current_res):
-        normalized = normalize_resource_dict(r)
+        normalized = normalize_resource_dict(r, session=session_obj)
         if normalized["id"] == resource_id:
             found = True
             if data.title is not None:
+                if not data.title.strip():
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resource title cannot be empty.")
                 normalized["title"] = data.title.strip()
             if data.description is not None:
                 normalized["description"] = data.description.strip()
             if data.url is not None and normalized["type"] == "link":
-                normalized["url"] = data.url.strip()
+                try:
+                    normalized["url"] = validate_external_url(data.url)
+                except ValueError as ve:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
             if data.is_mandatory is not None:
                 normalized["is_mandatory"] = bool(data.is_mandatory)
-            if data.status is not None:
+            if data.is_archived is not None:
+                normalized["is_archived"] = bool(data.is_archived)
+                if normalized["is_archived"]:
+                    normalized["status"] = "draft"
+                    normalized["is_published"] = False
+            if data.status is not None and not normalized.get("is_archived", False):
                 pub_status = "published" if data.status.lower() == "published" else "draft"
                 normalized["status"] = pub_status
                 normalized["is_published"] = (pub_status == "published")
@@ -651,18 +790,29 @@ def update_session_resource(
     if not found:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found in this session")
 
-    # If reassigning to another session (e.g., across phases or sessions)
+    # If reassigning to another session (must belong to same domain or authorized domain)
     if data.target_session_id and data.target_session_id != session_id:
         target_session = db.query(LearningSession).filter(LearningSession.id == data.target_session_id).first()
         if not target_session:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target session not found")
         check_admin_domain_access(admin_user, target_session.domain_id, db)
 
-        # Remove from current session
+        # Prevent breaking active tasks referencing this session+resource pair
+        task_refs = _get_session_resource_task_refs(db, resource_id)
+        if task_refs:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot move a resource currently referenced by an active task to a different session.",
+            )
+
         session_obj.resources = [r for r in current_res if r.get("id") != resource_id]
         flag_modified(session_obj, "resources")
 
-        # Append to target session
+        updated_resource["session_id"] = target_session.id
+        updated_resource["session_title"] = target_session.title
+        updated_resource["phase_number"] = target_session.phase_number
+        updated_resource["week_number"] = target_session.week_number
+        updated_resource["domain_id"] = target_session.domain_id
         target_res = list(target_session.resources or [])
         target_res.append(updated_resource)
         target_session.resources = target_res
@@ -671,6 +821,19 @@ def update_session_resource(
         session_obj.resources = current_res
         flag_modified(session_obj, "resources")
 
+    audit_action = (
+        "ARCHIVE_SESSION_RESOURCE"
+        if data.is_archived is True
+        else ("RESTORE_SESSION_RESOURCE" if data.is_archived is False else "UPDATE_SESSION_RESOURCE")
+    )
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action=audit_action,
+        entity_type="learning_session",
+        entity_id=session_obj.id,
+        details={"resource_id": resource_id, "domain_id": session_obj.domain_id},
+    )
     db.commit()
 
     return {"message": "Resource updated successfully", "resource": updated_resource}
@@ -684,7 +847,8 @@ async def replace_session_resource_file(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Replace the underlying file of an existing document resource."""
+    """Replace the underlying file of an existing document resource without changing its ID.
+    Preserves prior file on disk if referenced by active tasks or other resources."""
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
@@ -696,43 +860,60 @@ async def replace_session_resource_file(
     if ext not in ALLOWED_DOCUMENT_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{ext}'. Allowed: PDF, DOCX, PPTX, XLSX, TXT, MD, ZIP, PNG, JPG.",
+            detail=f"Unsupported format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_DOCUMENT_EXTENSIONS))}",
         )
 
     current_res = list(session_obj.resources or [])
     target_idx = None
     old_path = None
+    old_name = None
 
     for i, r in enumerate(current_res):
-        normalized = normalize_resource_dict(r)
+        normalized = normalize_resource_dict(r, session=session_obj)
         if normalized["id"] == resource_id:
             target_idx = i
             old_path = normalized.get("stored_path")
+            old_name = normalized.get("filename") or normalized.get("original_name")
             break
 
     if target_idx is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found in this session")
 
-    # Save new file
+    # Save new file with strict 50 MB limit and content validation
     try:
-        file_info = await save_upload(file, subfolder=f"session_{session_id}")
+        file_info = await save_upload(file, subfolder=f"session_{session_id}", max_bytes=MAX_FILE_SIZE)
     except ValueError as ve:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(ve),
         )
 
-    # Remove old file if it existed and is not referenced elsewhere
+    task_refs = _get_session_resource_task_refs(db, resource_id)
+
+    # Preserve old physical file if referenced by active tasks OR any other session/curriculum resource
+    preserved_old = False
     if old_path:
         other_refs = 0
         for other_sess in db.query(LearningSession).filter(LearningSession.id != session_id).all():
             for other_r in (other_sess.resources or []):
                 if isinstance(other_r, dict) and other_r.get("stored_path") == old_path:
                     other_refs += 1
-        if other_refs == 0:
+        if task_refs or other_refs > 0:
+            preserved_old = True
+        else:
             delete_file(old_path)
 
     updated = normalize_resource_dict(current_res[target_idx], session=session_obj)
+    if preserved_old and old_path:
+        prev_versions = list(updated.get("previous_versions") or [])
+        prev_versions.append({
+            "filename": old_name,
+            "stored_path": old_path,
+            "replaced_at": datetime.now(timezone.utc).isoformat(),
+            "replaced_by": admin_user.id,
+        })
+        updated["previous_versions"] = prev_versions
+
     updated["filename"] = file_info["original_name"]
     updated["original_name"] = file_info["original_name"]
     updated["file_extension"] = ext
@@ -744,9 +925,31 @@ async def replace_session_resource_file(
     current_res[target_idx] = updated
     session_obj.resources = current_res
     flag_modified(session_obj, "resources")
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="REPLACE_SESSION_RESOURCE_FILE",
+        entity_type="learning_session",
+        entity_id=session_obj.id,
+        details={
+            "resource_id": resource_id,
+            "previous_file": old_name,
+            "new_file": updated["filename"],
+            "preserved_previous_file": preserved_old,
+            "active_task_refs": len(task_refs),
+        },
+    )
     db.commit()
 
-    return {"message": "Document file replaced successfully", "resource": updated}
+    return {
+        "message": "Document file replaced successfully",
+        "resource": updated,
+        "task_warning": (
+            f"This resource is linked to {len(task_refs)} active task(s); the prior file version was preserved on disk."
+            if task_refs
+            else None
+        ),
+    }
 
 
 @router.delete("/{session_id}/resources/{resource_id}")
@@ -756,7 +959,8 @@ def delete_session_resource(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Remove a resource and delete its associated physical file from disk if not referenced elsewhere."""
+    """Permanently delete a session resource ONLY if it is an unreferenced draft.
+    Resources referenced by tasks or currently published are protected (409) and must be archived instead."""
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
@@ -764,23 +968,35 @@ def delete_session_resource(
     check_admin_domain_access(admin_user, session_obj.domain_id, db)
 
     current_res = list(session_obj.resources or [])
-    found = False
+    target = None
     new_res_list = []
-    file_to_delete = None
 
     for r in current_res:
         normalized = normalize_resource_dict(r, session=session_obj)
         if normalized["id"] == resource_id:
-            found = True
-            if normalized.get("stored_path"):
-                file_to_delete = normalized["stored_path"]
+            target = normalized
         else:
             new_res_list.append(r)
 
-    if not found:
+    if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found in this session")
 
-    # Only delete physical file if no other session references it
+    # Protect resources referenced by active tasks (e.g., Task #9 -> res_1aa32eae3028)
+    task_refs = _get_session_resource_task_refs(db, resource_id)
+    if task_refs:
+        task_titles = ", ".join(t["title"] for t in task_refs[:3])
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot permanently delete resource linked to active task(s) ({task_titles}). Archive it instead.",
+        )
+
+    if target.get("is_published", True) and not target.get("is_archived", False):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Published resources cannot be permanently deleted. Unpublish or archive it instead.",
+        )
+
+    file_to_delete = target.get("stored_path")
     if file_to_delete:
         other_refs = 0
         for other_sess in db.query(LearningSession).filter(LearningSession.id != session_id).all():
@@ -792,6 +1008,14 @@ def delete_session_resource(
 
     session_obj.resources = new_res_list
     flag_modified(session_obj, "resources")
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="DELETE_SESSION_RESOURCE",
+        entity_type="learning_session",
+        entity_id=session_obj.id,
+        details={"resource_id": resource_id, "title": target.get("title"), "domain_id": session_obj.domain_id},
+    )
     db.commit()
 
     return {"message": "Resource deleted successfully"}
@@ -847,13 +1071,13 @@ async def get_session_resource_file(
                 detail="Access Denied: This session is not currently published.",
             )
 
-        # Check resource publication (must not be draft)
+        # Check resource publication & non-archived (must not be draft or archived)
         res_status = target_resource.get("status", "published")
         is_pub = target_resource.get("is_published", True)
-        if res_status == "draft" or is_pub is False:
+        if target_resource.get("is_archived", False) or res_status == "draft" or is_pub is False:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access Denied: This resource is currently a draft.",
+                detail="Access Denied: This resource is not published.",
             )
     else:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
@@ -868,6 +1092,12 @@ async def get_session_resource_file(
             media_type = "text/plain; charset=utf-8"
         elif ext == ".md":
             media_type = "text/markdown; charset=utf-8"
+        elif ext == ".csv":
+            media_type = "text/csv; charset=utf-8"
+        elif ext == ".json":
+            media_type = "application/json; charset=utf-8"
+        elif ext in (".yaml", ".yml"):
+            media_type = "text/plain; charset=utf-8"
         elif ext == ".pdf":
             media_type = "application/pdf"
         elif ext == ".docx":

@@ -33,6 +33,13 @@ class UserResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class InviteStudentResponse(UserResponse):
+    """Response returned when inviting a student, including email delivery status."""
+    email_sent: bool = False
+    email_error: Optional[str] = None
+    email_log_id: Optional[int] = None
+
+
 class TokenResponse(BaseModel):
     """JWT token response."""
     access_token: str

@@ -145,21 +145,7 @@ export const EmailLogsPage = () => {
 
   return (
     <div className="flex-1 flex flex-col">
-      <TopBar
-        title="Email Notifications & Delivery"
-        subtitle="Audit real-time transactional emails, provider delivery receipts, and failure recovery"
-        actions={
-          <Button
-            variant="primary"
-            size="sm"
-            icon={Send}
-            onClick={() => setIsTestModalOpen(true)}
-            className="theme-btn-primary"
-          >
-            Send Test Email
-          </Button>
-        }
-      />
+      <TopBar title="Email Logs" />
 
       <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl">
         {/* Email Metrics Cards */}
@@ -216,9 +202,9 @@ export const EmailLogsPage = () => {
           </div>
         )}
 
-        {/* Filter and Search Bar */}
-        <div className="flex flex-col sm:flex-row gap-3 items-center justify-between border border-[#E5EBE7] bg-white p-3.5 sm:p-4 rounded-2xl shadow-xs">
-          <div className="w-full sm:w-80">
+        {/* Filter and Search Bar — Send Test Email placed cleanly between Search & Status/Log controls */}
+        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between border border-[#E5EBE7] bg-white p-3.5 sm:p-4 rounded-2xl shadow-xs">
+          <div className="w-full md:w-80">
             <Input
               placeholder="Search by recipient, subject, event..."
               icon={Search}
@@ -227,8 +213,17 @@ export const EmailLogsPage = () => {
             />
           </div>
 
-          <div className="flex items-center gap-3 w-full sm:w-auto">
-            <div className="w-44">
+          <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto md:justify-end">
+            <Button
+              variant="primary"
+              size="sm"
+              icon={Send}
+              onClick={() => setIsTestModalOpen(true)}
+            >
+              Send Test Email
+            </Button>
+
+            <div className="w-40">
               <Select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}

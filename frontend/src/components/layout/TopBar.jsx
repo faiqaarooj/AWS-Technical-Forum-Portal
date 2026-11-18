@@ -3,7 +3,7 @@ import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useDomain } from '../../context/DomainContext';
 import { authAPI } from '../../services/api';
-import { Menu, Save } from 'lucide-react';
+import { Menu, Save, Lock } from 'lucide-react';
 import UserAvatar from '../common/UserAvatar';
 import ProfileAvatarEditor from '../common/ProfileAvatarEditor';
 import Button from '../common/Button';
@@ -67,6 +67,11 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
         ? 'Domain Admin'
         : 'Student';
   const crumbPrefix = isAdmin ? 'Admin Portal' : 'Student Portal';
+  const defaultCrumb =
+    isAdmin && currentDomain
+      ? `${crumbPrefix} / ${currentDomain.name} / ${title || 'Workspace'}`
+      : `${crumbPrefix} / ${title || 'Workspace'}`;
+  const isUnassignedDomainAdmin = isDomainAdmin && domainOptions.length === 0;
 
   return (
     <header className="sticky top-0 z-30 flex h-[72px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-color)] bg-[var(--surface-card)]/95 px-4 backdrop-blur md:px-7 transition-colors">
@@ -86,57 +91,70 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
           </div>
         )}
 
-        <div className="min-w-0">
-          <p className="mb-0 text-[10px] font-semibold text-[var(--text-muted)] truncate">
-            {breadcrumb || `${crumbPrefix} / ${title || 'Workspace'}`}
-          </p>
-          <strong className="block truncate text-sm font-extrabold text-[var(--text-primary)]">
-            {title}
-          </strong>
-          {subtitle && (
-            <p className="hidden lg:block text-[10px] text-[var(--text-secondary)] truncate">
-              {subtitle}
+        {!isAdmin && (
+          <div className="min-w-0">
+            <p className="mb-0 text-[10px] font-semibold text-[var(--text-muted)] truncate">
+              {breadcrumb || defaultCrumb}
             </p>
-          )}
-        </div>
+            <strong className="block truncate font-['Manrope'] text-sm font-extrabold text-[var(--text-primary)]">
+              {title}
+            </strong>
+            {subtitle && (
+              <p className="hidden lg:block text-[10px] text-[var(--text-secondary)] truncate">
+                {subtitle}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Right: Optional Actions + Global Domain Selector + User Chip */}
+      {/* Right: Optional Actions (Student only) + Single Authoritative Domain Selector + User Chip */}
       <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        {actions && <div className="flex items-center gap-1.5 sm:gap-2">{actions}</div>}
+        {!isAdmin && actions && <div className="flex items-center gap-1.5 sm:gap-2">{actions}</div>}
 
-        {/* Global Domain Selector (Preserves DomainContext Switching) */}
-        {domainOptions.length > 0 && (
-          <label className="flex items-center gap-2 rounded-lg border border-[var(--input-border)] bg-[var(--surface-card)] px-2.5 py-2 transition-colors hover:border-[var(--border-accent)]">
-            <span className="hidden text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)] sm:block">
-              Domain
-            </span>
-            <select
-              aria-label="Select technical domain"
-              value={currentDomain ? String(currentDomain.id) : 'all'}
-              onChange={handleDomainChange}
-              className="max-w-[130px] sm:max-w-[160px] bg-transparent text-xs font-bold text-[var(--text-primary)] outline-none cursor-pointer"
-            >
-              {isGlobalAdmin && <option value="all">All Domains</option>}
-              {domainOptions.map((dom) => (
-                <option
-                  key={dom.id}
-                  value={String(dom.id)}
-                  className="bg-[var(--surface-card)] text-[var(--text-primary)]"
-                >
-                  {dom.name}
-                </option>
-              ))}
-            </select>
-          </label>
+        {/* Domain Selector (strictly scoped by role; fail-closed badge for 0-domain Admin) */}
+        {isUnassignedDomainAdmin ? (
+          <div
+            className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] font-bold text-amber-800"
+            title="No domain workspace assigned to this Domain Admin account"
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">No Assigned Domain</span>
+            <span className="sm:hidden">No Domain</span>
+          </div>
+        ) : (
+          domainOptions.length > 0 && (
+            <label className="flex items-center gap-2 rounded-lg border border-[var(--input-border)] bg-[var(--surface-card)] px-2.5 py-2 transition-colors hover:border-[var(--border-accent)]">
+              <span className="hidden text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)] sm:block">
+                Domain
+              </span>
+              <select
+                aria-label="Select technical domain"
+                value={currentDomain ? String(currentDomain.id) : isGlobalAdmin ? 'all' : String(domainOptions[0].id)}
+                onChange={handleDomainChange}
+                className="max-w-[130px] sm:max-w-[175px] bg-transparent text-xs font-bold text-[var(--text-primary)] outline-none cursor-pointer"
+              >
+                {isGlobalAdmin && <option value="all">All Domains</option>}
+                {domainOptions.map((dom) => (
+                  <option
+                    key={dom.id}
+                    value={String(dom.id)}
+                    className="bg-[var(--surface-card)] text-[var(--text-primary)]"
+                  >
+                    {dom.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
         )}
 
-        {/* User Profile Chip — Clickable for Profile Picture Management */}
+        {/* User Profile Chip — Clickable for Profile & Picture Management */}
         <button
           type="button"
           onClick={() => setAvatarModalOpen(true)}
-          title="Update profile picture"
-          className="hidden sm:flex items-center gap-2 border-l border-[var(--border-color)] pl-3 py-1 rounded-lg hover:bg-[var(--surface-hover)] pr-2 transition-colors text-left cursor-pointer"
+          title="Update profile & picture"
+          className="flex items-center gap-2 border-l border-[var(--border-color)] pl-2.5 sm:pl-3 py-1 rounded-lg hover:bg-[var(--surface-hover)] pr-1.5 sm:pr-2 transition-colors text-left cursor-pointer"
         >
           <UserAvatar
             avatarUrl={user?.avatar_url || user?.profile?.avatar_url}
@@ -177,7 +195,7 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
                 type="text"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
-                placeholder={isAdmin ? 'e.g. Faiqa' : 'Enter your full name'}
+                placeholder="Enter your display name"
                 className="w-full min-h-10 rounded-xl border border-[var(--input-border)] bg-[var(--surface-subtle)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] outline-none focus:border-[var(--color-accent)] focus:bg-[var(--surface-card)]"
               />
             </label>
