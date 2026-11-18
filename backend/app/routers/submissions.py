@@ -13,10 +13,17 @@ from app.models.review import Review, ReviewDecision
 from app.models.task import Task, TaskStatus
 from app.models.task_progress import StudentTaskProgress, StudentProgressStatus
 from app.services.task_progress_service import verify_student_task_access
-from app.models.user import User, UserRole
+from app.models.user import User, UserRole, GLOBAL_ADMIN_ROLES
+from app.models.domain_membership import DomainMembership, MembershipStatus, DomainRole
 from app.models.student_profile import StudentProfile
-from app.models.audit_log import AuditLog
-from app.middleware.auth import require_admin, get_current_user
+from app.middleware.auth import (
+    require_active,
+    require_admin,
+    get_current_user_flexible,
+    get_authorized_domain_ids,
+    require_domain_admin_access,
+)
+from app.services.audit_service import log_audit
 from app.services.file_service import save_upload, get_file_path
 from app.services.email_service import email_service
 
@@ -39,7 +46,7 @@ async def submit_work(
     note: Optional[str] = Form(None),
     files: List[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Student submits work for a task (supports text, link, file upload, or combination)."""
     task = db.query(Task).filter(Task.id == task_id).first()
@@ -141,15 +148,29 @@ async def submit_work(
             idempotency_key=f"sub-conf-{sub_id}",
         )
 
-        # Dispatch Alert to Admins & Super Admins / Domain Leads
-        admins = db.query(User).filter(User.role.in_([UserRole.admin, UserRole.super_admin])).all()
-        for adm in admins:
+        # Dispatch Alert ONLY to Global Admins and Domain Admins assigned to this task's domain
+        global_admins = db.query(User).filter(User.role.in_(GLOBAL_ADMIN_ROLES)).all()
+        domain_admin_users = []
+        if task.domain_id:
+            domain_admin_users = (
+                db.query(User)
+                .join(DomainMembership, DomainMembership.user_id == User.id)
+                .filter(
+                    User.role == UserRole.domain_admin,
+                    DomainMembership.domain_id == task.domain_id,
+                    DomainMembership.status == MembershipStatus.active,
+                    DomainMembership.role == DomainRole.domain_admin,
+                )
+                .all()
+            )
+        notify_admins = {adm.id: adm for adm in (global_admins + domain_admin_users)}.values()
+        for adm in notify_admins:
             email_service.dispatch_email(
                 db=db,
                 event_type="new_submission_alert",
                 recipient_email=adm.email,
                 template_data={
-                    "name": "Admin",
+                    "name": adm.display_name,
                     "student_name": student_name,
                     "student_email": current_user.email,
                     "task_title": task.title,
@@ -181,19 +202,28 @@ def list_submissions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
-    """List submissions. Admins see all; students see their own. Supports domain workspace isolation."""
+    """List submissions with strict role & domain workspace isolation."""
     query = db.query(Submission)
 
     if current_user.role == UserRole.student:
         query = query.filter(Submission.submitted_by == current_user.id)
+        if domain_id is not None:
+            query = query.join(Task, Submission.task_id == Task.id).filter(Task.domain_id == domain_id)
+    else:
+        auth_ids = get_authorized_domain_ids(current_user, db)
+        if domain_id is not None:
+            require_domain_admin_access(current_user, domain_id, db)
+            query = query.join(Task, Submission.task_id == Task.id).filter(Task.domain_id == domain_id)
+        elif auth_ids is not None:
+            if not auth_ids:
+                query = query.filter(Submission.id == -1)
+            else:
+                query = query.join(Task, Submission.task_id == Task.id).filter(Task.domain_id.in_(auth_ids))
 
     if task_id:
         query = query.filter(Submission.task_id == task_id)
-
-    if domain_id:
-        query = query.join(Task, Submission.task_id == Task.id).filter(Task.domain_id == domain_id)
 
     total = query.count()
     offset = (page - 1) * page_size
@@ -261,15 +291,16 @@ def list_submissions(
 def get_submission_detail(
     submission_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Get single submission details with files and review history."""
     sub = db.query(Submission).filter(Submission.id == submission_id).first()
     if not sub:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
 
-    is_admin = current_user.role in (UserRole.admin, UserRole.super_admin)
-    if not is_admin and sub.submitted_by != current_user.id:
+    if current_user.is_admin:
+        require_domain_admin_access(current_user, sub.task.domain_id if sub.task else None, db)
+    elif sub.submitted_by != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     reviews_list = [
@@ -280,7 +311,9 @@ def get_submission_detail(
             "star_rating": r.star_rating,
             "is_outstanding": r.is_outstanding,
             "criteria_scores": r.criteria_scores or {},
-            "reviewer_email": r.reviewer.email if r.reviewer else None,
+            "reviewer_name": r.reviewer.display_name if r.reviewer else "Domain Reviewer",
+            "reviewer_avatar_url": r.reviewer.avatar_url if r.reviewer else None,
+            "reviewer_email": (r.reviewer.email if r.reviewer else None) if current_user.is_admin else None,
             "reviewed_at": r.reviewed_at,
         }
         for r in sub.reviews
@@ -314,15 +347,16 @@ def get_submission_detail(
 def withdraw_submission(
     submission_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Student withdraws / undos an in-progress or pending submission to edit and resubmit."""
     sub = db.query(Submission).filter(Submission.id == submission_id).first()
     if not sub:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
 
-    is_admin = current_user.role in (UserRole.admin, UserRole.super_admin)
-    if not is_admin and sub.submitted_by != current_user.id:
+    if current_user.is_admin:
+        require_domain_admin_access(current_user, sub.task.domain_id if sub.task else None, db)
+    elif sub.submitted_by != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     # Check if latest review is already approved
@@ -358,14 +392,14 @@ def withdraw_submission(
 
     db.delete(sub)
 
-    audit = AuditLog(
+    log_audit(
+        db,
         actor_id=current_user.id,
         action="WITHDRAW_SUBMISSION",
         entity_type="submission",
         entity_id=submission_id,
         details={"task_id": task.id if task else None},
     )
-    db.add(audit)
 
     db.commit()
     return {"message": "Submission withdrawn successfully. You can now edit and resubmit your work."}
@@ -378,10 +412,35 @@ def review_submission(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Admin reviews submission: approved, revision_required, or rejected."""
+    """Admin reviews submission: approved, revision_required, or rejected (domain-scoped)."""
     sub = db.query(Submission).filter(Submission.id == submission_id).first()
     if not sub:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
+
+    require_domain_admin_access(admin_user, sub.task.domain_id if sub.task else None, db)
+
+    # Guard: never overwrite an already-approved submission
+    if any(r.decision == ReviewDecision.approved for r in (sub.reviews or [])):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This submission has already been approved and cannot be overwritten.",
+        )
+
+    # Guard: do not allow reviewing superseded older versions
+    newer_sub = (
+        db.query(Submission.id)
+        .filter(
+            Submission.task_id == sub.task_id,
+            Submission.submitted_by == sub.submitted_by,
+            Submission.version > sub.version,
+        )
+        .first()
+    )
+    if newer_sub:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A newer version of this submission exists. Please review the latest version.",
+        )
 
     valid_decisions = [d.value for d in ReviewDecision]
     if req.decision not in valid_decisions:
@@ -420,15 +479,14 @@ def review_submission(
     else:
         prog.status = new_student_status
 
-    # Audit log
-    audit = AuditLog(
+    log_audit(
+        db,
         actor_id=admin_user.id,
         action="REVIEW_SUBMISSION",
         entity_type="submission",
         entity_id=sub.id,
-        details={"decision": req.decision, "feedback": req.feedback},
+        details={"decision": req.decision, "feedback": req.feedback, "domain_id": sub.task.domain_id if sub.task else None},
     )
-    db.add(audit)
 
     db.commit()
     db.refresh(review)
@@ -464,16 +522,17 @@ def review_submission(
 def download_submission_file(
     file_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_flexible),
 ):
-    """Download an uploaded submission file."""
+    """Download an uploaded submission file (supports Bearer header or ?token= query param)."""
     sub_file = db.query(SubmissionFile).filter(SubmissionFile.id == file_id).first()
     if not sub_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File record not found")
 
     sub = sub_file.submission
-    is_admin = current_user.role in (UserRole.admin, UserRole.super_admin)
-    if not is_admin and sub.submitted_by != current_user.id:
+    if current_user.is_admin:
+        require_domain_admin_access(current_user, sub.task.domain_id if sub.task else None, db)
+    elif sub.submitted_by != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     try:
@@ -483,6 +542,8 @@ def download_submission_file(
             filename=sub_file.original_name,
             media_type=sub_file.mime_type or "application/octet-stream",
         )
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access to this file path is denied")
     except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical file missing on server")
 

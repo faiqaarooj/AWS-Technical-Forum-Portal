@@ -1,18 +1,32 @@
-"""Email Logs router — Admin monitoring, audit trail, stats, and manual retry."""
+"""Email Logs router — Super Admin & Main Admin email delivery monitoring (with token redaction)."""
 
-from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import re
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, desc
 from pydantic import BaseModel, EmailStr
 
 from app.database import get_db
 from app.models import EmailNotification, User
-from app.middleware.auth import require_admin
+from app.models.user import UserRole
+from app.middleware.auth import require_main_or_super_admin
+from app.services.audit_service import log_audit
 from app.services.email_service import email_service
 from app.config import settings
 
 router = APIRouter(prefix="/email-logs", tags=["Email Monitoring"])
+
+SENSITIVE_TOKEN_RX = re.compile(
+    r"(token=[^\"'\s<&]+|/activate/[^\"'\s<&]+|/reset-password[^\"'\s<&]*)",
+    re.IGNORECASE,
+)
+
+
+def _redact_tokens(text: Optional[str]) -> Optional[str]:
+    if not text:
+        return text
+    return SENSITIVE_TOKEN_RX.sub("[REDACTED_SECURE_LINK]", text)
 
 
 class TestEmailRequest(BaseModel):
@@ -28,9 +42,9 @@ def list_email_logs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_admin),
+    admin_user: User = Depends(require_main_or_super_admin),
 ):
-    """Admin: List email notification logs with search and filtering."""
+    """Super Admin & Main Admin: List email notification logs with search and filtering."""
     query = db.query(EmailNotification)
 
     if status and status.strip():
@@ -80,9 +94,9 @@ def list_email_logs(
 @router.get("/stats")
 def get_email_stats(
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_admin),
+    admin_user: User = Depends(require_main_or_super_admin),
 ):
-    """Admin: Get delivery metrics and provider configuration overview."""
+    """Super Admin & Main Admin: Get delivery metrics and provider configuration overview."""
     total = db.query(EmailNotification).count()
     sent = db.query(EmailNotification).filter(EmailNotification.status == "sent").count()
     failed = db.query(EmailNotification).filter(EmailNotification.status == "failed").count()
@@ -99,10 +113,10 @@ def get_email_stats(
         "config": {
             "provider": settings.EMAIL_PROVIDER,
             "smtp_configured": email_service.is_smtp_configured(),
-            "smtp_host": settings.SMTP_HOST,
+            "smtp_host": settings.SMTP_HOST if admin_user.role == UserRole.super_admin else None,
             "from_email": settings.SMTP_FROM_EMAIL,
             "from_name": settings.SMTP_FROM_NAME,
-        }
+        },
     }
 
 
@@ -110,13 +124,16 @@ def get_email_stats(
 def get_email_detail(
     id: int,
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_admin),
+    admin_user: User = Depends(require_main_or_super_admin),
 ):
-    """Admin: Inspect full email payload and failure details."""
+    """Inspect email payload and failure details.
+    Sensitive reset/activation links are redacted for Main Admins (full detail Super Admin only).
+    """
     notif = db.query(EmailNotification).filter(EmailNotification.id == id).first()
     if not notif:
         raise HTTPException(status_code=404, detail="Email notification record not found")
 
+    is_super = admin_user.role == UserRole.super_admin
     return {
         "id": notif.id,
         "recipient_email": notif.recipient_email,
@@ -128,8 +145,8 @@ def get_email_detail(
         "provider_message_id": notif.provider_message_id,
         "attempt_count": notif.attempt_count,
         "failure_reason": notif.failure_reason,
-        "html_content": notif.html_content,
-        "text_content": notif.text_content,
+        "html_content": notif.html_content if is_super else _redact_tokens(notif.html_content),
+        "text_content": notif.text_content if is_super else _redact_tokens(notif.text_content),
         "created_at": notif.created_at,
         "sent_at": notif.sent_at,
     }
@@ -139,11 +156,20 @@ def get_email_detail(
 def retry_email(
     id: int,
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_admin),
+    admin_user: User = Depends(require_main_or_super_admin),
 ):
-    """Admin: Manually re-attempt delivery for a failed message."""
+    """Super Admin & Main Admin: Manually re-attempt delivery for a failed message."""
     try:
         updated = email_service.retry_notification(db, id)
+        log_audit(
+            db,
+            actor_id=admin_user.id,
+            action="RETRY_EMAIL",
+            entity_type="email_notification",
+            entity_id=id,
+            details={"recipient": updated.recipient_email, "status": updated.status},
+        )
+        db.commit()
         return {
             "message": "Retry executed successfully",
             "status": updated.status,
@@ -161,9 +187,9 @@ def retry_email(
 def test_send_email(
     req: TestEmailRequest,
     db: Session = Depends(get_db),
-    admin_user: User = Depends(require_admin),
+    admin_user: User = Depends(require_main_or_super_admin),
 ):
-    """Admin: Send a test email to verify real delivery."""
+    """Super Admin & Main Admin: Send a test email to verify delivery."""
     sample_data = {
         "name": req.recipient_name or "Builder",
         "domain_name": "Cloud Computing",
@@ -184,6 +210,15 @@ def test_send_email(
         template_data=sample_data,
         recipient_user_id=admin_user.id,
     )
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="TEST_SEND_EMAIL",
+        entity_type="email_notification",
+        entity_id=notif.id,
+        details={"recipient": notif.recipient_email, "event_type": req.event_type, "status": notif.status},
+    )
+    db.commit()
 
     return {
         "message": f"Email dispatched with status: {notif.status}",
@@ -194,4 +229,3 @@ def test_send_email(
         "subject": notif.subject,
         "failure_reason": notif.failure_reason,
     }
-

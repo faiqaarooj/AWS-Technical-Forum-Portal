@@ -9,8 +9,29 @@ from app.database import Base
 
 class UserRole(str, enum.Enum):
     super_admin = "super_admin"
-    admin = "admin"
+    main_admin = "main_admin"
+    domain_admin = "domain_admin"
     student = "student"
+
+
+ADMIN_ROLES = (UserRole.super_admin, UserRole.main_admin, UserRole.domain_admin)
+GLOBAL_ADMIN_ROLES = (UserRole.super_admin, UserRole.main_admin)
+
+
+def normalize_user_role(raw_role: Optional[str]) -> Optional[UserRole]:
+    """Normalize role strings case-insensitively to canonical UserRole values.
+    Generic 'admin' is intentionally rejected for new assignments.
+    """
+    if not raw_role:
+        return None
+    cleaned = raw_role.strip().lower()
+    mapping = {
+        "super_admin": UserRole.super_admin,
+        "main_admin": UserRole.main_admin,
+        "domain_admin": UserRole.domain_admin,
+        "student": UserRole.student,
+    }
+    return mapping.get(cleaned)
 
 
 class AccountStatus(str, enum.Enum):
@@ -28,13 +49,33 @@ class User(Base):
     email = Column(String(255), unique=True, nullable=False, index=True)
     full_name = Column(String(200), nullable=True)
     hashed_password = Column(String(255), nullable=True)
-    role = Column(Enum(UserRole), nullable=False, default=UserRole.student)
-    account_status = Column(Enum(AccountStatus), nullable=False, default=AccountStatus.pending)
+    role = Column(Enum(UserRole, native_enum=False, length=32), nullable=False, default=UserRole.student)
+    account_status = Column(Enum(AccountStatus, native_enum=False, length=32), nullable=False, default=AccountStatus.pending)
     avatar_path = Column(String(500), nullable=True)
     avatar_updated_at = Column(DateTime(timezone=True), nullable=True)
     last_login = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    @property
+    def is_super_admin(self) -> bool:
+        return self.role == UserRole.super_admin
+
+    @property
+    def is_main_admin(self) -> bool:
+        return self.role == UserRole.main_admin
+
+    @property
+    def is_domain_admin(self) -> bool:
+        return self.role == UserRole.domain_admin
+
+    @property
+    def is_global_admin(self) -> bool:
+        return self.role in GLOBAL_ADMIN_ROLES
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role in ADMIN_ROLES
 
     @property
     def display_name(self) -> str:
@@ -43,8 +84,12 @@ class User(Base):
             return self.full_name.strip()
         if self.student_profile and self.student_profile.full_name and self.student_profile.full_name.strip():
             return self.student_profile.full_name.strip()
-        if self.role in (UserRole.admin, UserRole.super_admin):
-            return "Community Admin"
+        if self.role == UserRole.super_admin:
+            return "Super Admin"
+        if self.role == UserRole.main_admin:
+            return "Main Admin"
+        if self.role == UserRole.domain_admin:
+            return "Domain Admin"
         return "Community Member"
 
     @property

@@ -24,6 +24,7 @@ class LearningSession(Base):
     resources = Column(JSON, nullable=True, default=list)  # list of {"title": str, "url": str}
     meeting_link = Column(String(512), nullable=True)
     is_published = Column(Boolean, default=True, nullable=False)
+    is_archived = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

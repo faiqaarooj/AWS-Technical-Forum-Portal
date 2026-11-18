@@ -27,7 +27,12 @@ from app.services.task_progress_service import (
     resolve_task_document,
     get_student_submission_summary,
 )
-from app.middleware.auth import require_admin, get_current_user
+from app.middleware.auth import (
+    require_admin,
+    require_active,
+    get_authorized_domain_ids,
+    require_domain_admin_access,
+)
 from app.utils.helpers import is_task_overdue
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -39,24 +44,36 @@ def get_admin_dashboard(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Admin dashboard metrics and overview with optional domain workspace filtering."""
+    """Admin dashboard metrics and overview with strict RBAC domain workspace isolation."""
+    auth_ids = get_authorized_domain_ids(admin_user, db)
+    if domain_id is not None:
+        require_domain_admin_access(admin_user, domain_id, db)
+
     domain_obj = None
     if domain_id:
         domain_obj = db.query(Domain).filter(Domain.id == domain_id).first()
 
     now = datetime.now(timezone.utc)
 
-    if domain_obj:
-        # Enrolled students for this domain
-        enrolled_user_ids = [
-            m.user_id
-            for m in db.query(DomainMembership.user_id)
-            .filter(
-                DomainMembership.domain_id == domain_id,
-                DomainMembership.status == MembershipStatus.active,
-            )
-            .all()
-        ]
+    # Determine effective domain scope (None = global for Super/Main Admin; list = scoped)
+    scoped_domain_ids = [domain_id] if domain_obj else auth_ids
+
+    if scoped_domain_ids is not None:
+        if not scoped_domain_ids:
+            enrolled_user_ids = []
+        else:
+            enrolled_user_ids = [
+                m.user_id
+                for m in db.query(DomainMembership.user_id)
+                .join(User, User.id == DomainMembership.user_id)
+                .filter(
+                    DomainMembership.domain_id.in_(scoped_domain_ids),
+                    DomainMembership.status == MembershipStatus.active,
+                    User.role == UserRole.student,
+                )
+                .distinct()
+                .all()
+            ]
         total_students = db.query(User).filter(User.id.in_(enrolled_user_ids)).count() if enrolled_user_ids else 0
         active_students = (
             db.query(User)
@@ -91,32 +108,36 @@ def get_admin_dashboard(
             else 0
         )
 
-        domain_tasks = db.query(Task).filter(Task.domain_id == domain_id)
-        open_tasks = domain_tasks.filter(Task.status.in_([TaskStatus.not_started, TaskStatus.in_progress])).count()
-        all_tasks = domain_tasks.all()
-        overdue_tasks = sum(1 for t in all_tasks if is_task_overdue(t.deadline, t.status.value))
-        pending_reviews = domain_tasks.filter(Task.status.in_([TaskStatus.submitted, TaskStatus.under_review])).count()
+        if scoped_domain_ids:
+            domain_tasks = db.query(Task).filter(Task.domain_id.in_(scoped_domain_ids), Task.is_archived == False)
+            open_tasks = domain_tasks.filter(Task.status.in_([TaskStatus.not_started, TaskStatus.in_progress])).count()
+            all_tasks = domain_tasks.all()
+            overdue_tasks = sum(1 for t in all_tasks if is_task_overdue(t.deadline, t.status.value))
+            pending_reviews = domain_tasks.filter(Task.status.in_([TaskStatus.submitted, TaskStatus.under_review])).count()
 
-        recent_submissions = (
-            db.query(Submission)
-            .join(Task, Submission.task_id == Task.id)
-            .filter(Task.domain_id == domain_id)
-            .order_by(Submission.submitted_at.desc())
-            .limit(5)
-            .all()
-        )
+            recent_submissions = (
+                db.query(Submission)
+                .join(Task, Submission.task_id == Task.id)
+                .filter(Task.domain_id.in_(scoped_domain_ids))
+                .order_by(Submission.submitted_at.desc())
+                .limit(5)
+                .all()
+            )
+        else:
+            open_tasks = overdue_tasks = pending_reviews = 0
+            recent_submissions = []
     else:
         total_students = db.query(User).filter(User.role == UserRole.student).count()
         active_students = db.query(User).filter(User.role == UserRole.student, User.account_status == AccountStatus.active).count()
         pending_invitations = db.query(User).filter(User.account_status == AccountStatus.pending).count()
         active_teams = db.query(Team).count()
 
-        open_tasks = db.query(Task).filter(Task.status.in_([TaskStatus.not_started, TaskStatus.in_progress])).count()
-        all_tasks = db.query(Task).all()
+        active_task_q = db.query(Task).filter(Task.is_archived == False)
+        open_tasks = active_task_q.filter(Task.status.in_([TaskStatus.not_started, TaskStatus.in_progress])).count()
+        all_tasks = active_task_q.all()
         overdue_tasks = sum(1 for t in all_tasks if is_task_overdue(t.deadline, t.status.value))
-        pending_reviews = db.query(Task).filter(Task.status.in_([TaskStatus.submitted, TaskStatus.under_review])).count()
+        pending_reviews = active_task_q.filter(Task.status.in_([TaskStatus.submitted, TaskStatus.under_review])).count()
 
-        # Recent submissions awaiting review
         recent_submissions = (
             db.query(Submission)
             .order_by(Submission.submitted_at.desc())
@@ -169,7 +190,7 @@ def get_admin_dashboard(
 def get_student_dashboard(
     domain_id: Optional[int] = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Student dashboard overview — assigned tasks, enrolled domains, announcements, events."""
     sp = current_user.student_profile
@@ -393,8 +414,16 @@ def get_student_dashboard(
         for sb in student_badges
     ]
 
-    # Recent announcements
-    announcements = db.query(Announcement).order_by(Announcement.published_at.desc()).limit(3).all()
+    # Recent published announcements visible to this student (global + enrolled domains)
+    ann_q = db.query(Announcement).filter(
+        Announcement.is_published == True,
+        Announcement.is_archived == False,
+    )
+    if enrolled_domain_ids:
+        ann_q = ann_q.filter(or_(Announcement.domain_id.is_(None), Announcement.domain_id.in_(enrolled_domain_ids)))
+    else:
+        ann_q = ann_q.filter(Announcement.domain_id.is_(None))
+    announcements = ann_q.order_by(Announcement.published_at.desc()).limit(3).all()
     ann_items = [
         {
             "id": a.id,
@@ -407,8 +436,18 @@ def get_student_dashboard(
         for a in announcements
     ]
 
-    # Upcoming events
-    events = db.query(Event).order_by(Event.starts_at.asc()).limit(3).all()
+    # Upcoming published events visible to this student
+    now_utc = datetime.now(timezone.utc)
+    ev_q = db.query(Event).filter(
+        Event.is_published == True,
+        Event.is_archived == False,
+        Event.starts_at >= now_utc,
+    )
+    if enrolled_domain_ids:
+        ev_q = ev_q.filter(or_(Event.domain_id.is_(None), Event.domain_id.in_(enrolled_domain_ids)))
+    else:
+        ev_q = ev_q.filter(Event.domain_id.is_(None))
+    events = ev_q.order_by(Event.starts_at.asc()).limit(3).all()
     event_items = [
         {
             "id": e.id,

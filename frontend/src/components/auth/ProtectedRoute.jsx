@@ -8,7 +8,7 @@ export const ProtectedRoute = ({ children }) => {
 
   if (loading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#0f0f0f]">
+      <div className="h-screen w-screen flex items-center justify-center bg-[var(--app-bg)]">
         <LoadingSpinner text="Authenticating session..." />
       </div>
     );
@@ -26,7 +26,7 @@ export const AdminRoute = ({ children }) => {
 
   if (loading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#0f0f0f]">
+      <div className="h-screen w-screen flex items-center justify-center bg-[var(--app-bg)]">
         <LoadingSpinner text="Verifying admin credentials..." />
       </div>
     );
@@ -43,12 +43,34 @@ export const AdminRoute = ({ children }) => {
   return children;
 };
 
+export const MainAdminRoute = ({ children }) => {
+  const { user, loading, isGlobalAdmin } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[var(--app-bg)]">
+        <LoadingSpinner text="Verifying administrative privileges..." />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (!isGlobalAdmin) {
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return children;
+};
+
 export const SuperAdminRoute = ({ children }) => {
   const { user, loading, isSuperAdmin } = useAuth();
 
   if (loading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#0f0f0f]">
+      <div className="h-screen w-screen flex items-center justify-center bg-[var(--app-bg)]">
         <LoadingSpinner text="Verifying super administrator privileges..." />
       </div>
     );
@@ -64,4 +86,3 @@ export const SuperAdminRoute = ({ children }) => {
 
   return children;
 };
-

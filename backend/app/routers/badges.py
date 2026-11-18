@@ -15,7 +15,12 @@ from app.models.review import Review, ReviewDecision
 from app.models.domain_membership import DomainMembership, MembershipStatus
 from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
-from app.middleware.auth import require_admin, get_current_user
+from app.middleware.auth import (
+    require_active,
+    require_admin,
+    require_domain_admin_access,
+)
+from app.services.audit_service import log_audit
 from app.services.email_service import email_service
 
 router = APIRouter(prefix="/badges", tags=["Badges & Achievements"])
@@ -36,9 +41,11 @@ class RevokeBadgeRequest(BaseModel):
 def list_badges(
     domain_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """List available badges."""
+    if domain_id is not None and current_user.role == UserRole.domain_admin:
+        require_domain_admin_access(current_user, domain_id, db)
     query = db.query(Badge)
     if domain_id:
         query = query.filter((Badge.domain_id == domain_id) | (Badge.domain_id.is_(None)))
@@ -63,7 +70,7 @@ def list_badges(
 @router.get("/my-badges")
 def get_my_badges(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Student views their own awarded achievement badges and Canva reward links."""
     badges = (
@@ -104,11 +111,15 @@ def get_eligible_students(
     - All mandatory Phase 1 Week 1 tasks must be approved.
     - Also reports 5-star ratings and existing awarded badges.
     """
+    require_domain_admin_access(admin_user, domain_id, db)
+
     memberships = (
         db.query(DomainMembership)
+        .join(User, User.id == DomainMembership.user_id)
         .filter(
             DomainMembership.domain_id == domain_id,
             DomainMembership.status == MembershipStatus.active,
+            User.role == UserRole.student,
         )
         .all()
     )
@@ -220,6 +231,8 @@ def award_badge(
     admin_user: User = Depends(require_admin),
 ):
     """Domain Admin formally awards an achievement badge with optional Canva reward link."""
+    require_domain_admin_access(admin_user, req.domain_id, db)
+
     badge = db.query(Badge).filter(Badge.code == req.badge_code).first()
     if not badge:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge definition not found")
@@ -227,6 +240,18 @@ def award_badge(
     student = db.query(User).filter(User.id == req.user_id).first()
     if not student:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found")
+
+    # Ensure student is enrolled in the target domain
+    enrolled = db.query(DomainMembership).filter(
+        DomainMembership.user_id == req.user_id,
+        DomainMembership.domain_id == req.domain_id,
+        DomainMembership.status == MembershipStatus.active,
+    ).first()
+    if not enrolled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target student is not actively enrolled in this domain.",
+        )
 
     # Check if active badge already awarded
     existing = db.query(StudentBadge).filter(
@@ -253,6 +278,15 @@ def award_badge(
         canva_export_url=req.canva_export_url,
     )
     db.add(sb)
+    db.flush()
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="AWARD_BADGE",
+        entity_type="student_badge",
+        entity_id=sb.id,
+        details={"badge_code": badge.code, "user_id": req.user_id, "domain_id": req.domain_id, "verification_id": verification_id},
+    )
     db.commit()
     db.refresh(sb)
 
@@ -296,11 +330,21 @@ def revoke_badge(
     if not sb:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Awarded badge not found")
 
+    require_domain_admin_access(admin_user, sb.domain_id, db)
+
     if sb.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Badge is already revoked")
 
     sb.revoked_at = datetime.now(timezone.utc)
     sb.revocation_reason = req.revocation_reason
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="REVOKE_BADGE",
+        entity_type="student_badge",
+        entity_id=sb.id,
+        details={"user_id": sb.user_id, "domain_id": sb.domain_id, "reason": req.revocation_reason},
+    )
     db.commit()
 
     return {"message": "Badge has been revoked", "id": sb.id}

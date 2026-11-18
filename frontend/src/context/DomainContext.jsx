@@ -11,7 +11,8 @@ export const DomainProvider = ({ children }) => {
   const [currentDomain, setCurrentDomain] = useState(() => {
     try {
       const saved = localStorage.getItem('aws_hub_active_domain');
-      return saved ? JSON.parse(saved) : null;
+      if (!saved || saved === '"all"') return null;
+      return JSON.parse(saved);
     } catch {
       return null;
     }
@@ -27,32 +28,37 @@ export const DomainProvider = ({ children }) => {
 
     try {
       setLoading(true);
-      const isAdminOrSuper = user.role === 'admin' || user.role === 'super_admin';
+      const isGlobalAdmin = user.role === 'super_admin' || user.role === 'main_admin';
       const [myRes, allRes] = await Promise.all([
         domainsAPI.getMyDomains(),
-        isAdminOrSuper ? domainsAPI.list() : Promise.resolve({ data: [] }),
+        isGlobalAdmin ? domainsAPI.list() : Promise.resolve({ data: [] }),
       ]);
 
       const myData = myRes.data || [];
       const allData = allRes.data || [];
-      const availableDomains = isAdminOrSuper
+      // Domain Admins strictly see only their assigned domains; Global Admins see all active domains
+      const availableDomains = isGlobalAdmin
         ? (allData.length > 0 ? allData : myData)
         : myData;
 
       setDomains(availableDomains);
-      setAllDomains(allData.length > 0 ? allData : myData);
+      setAllDomains(isGlobalAdmin ? (allData.length > 0 ? allData : myData) : myData);
 
-      // Verify or set default current domain
-      if (currentDomain) {
-        // Check if currentDomain is still accessible
+      const savedRaw = localStorage.getItem('aws_hub_active_domain');
+      const explicitlyAll = isGlobalAdmin && savedRaw === '"all"';
+
+      if (explicitlyAll) {
+        setCurrentDomain(null);
+      } else if (currentDomain) {
         const accessible = availableDomains.some((d) => d.id === currentDomain.id);
         if (!accessible && availableDomains.length > 0) {
           const first = availableDomains[0];
           setCurrentDomain(first);
           localStorage.setItem('aws_hub_active_domain', JSON.stringify(first));
+        } else if (!accessible) {
+          setCurrentDomain(null);
         }
       } else if (availableDomains.length > 0) {
-        // Default to first accessible domain
         const first = availableDomains[0];
         setCurrentDomain(first);
         localStorage.setItem('aws_hub_active_domain', JSON.stringify(first));
@@ -69,11 +75,15 @@ export const DomainProvider = ({ children }) => {
   }, [user]);
 
   const selectDomain = (domain) => {
+    const isGlobalAdmin = user?.role === 'super_admin' || user?.role === 'main_admin';
+    if (!domain && !isGlobalAdmin) {
+      return;
+    }
     setCurrentDomain(domain);
     if (domain) {
       localStorage.setItem('aws_hub_active_domain', JSON.stringify(domain));
     } else {
-      localStorage.removeItem('aws_hub_active_domain');
+      localStorage.setItem('aws_hub_active_domain', '"all"');
     }
   };
 

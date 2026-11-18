@@ -33,79 +33,27 @@ from app.models.badge import Badge, StudentBadge
 from app.models.domain import Domain
 from app.models.domain_membership import DomainMembership, MembershipStatus
 from app.models.user import User, UserRole
-from app.middleware.auth import require_admin, get_current_user, security
+from app.middleware.auth import (
+    require_active,
+    require_admin,
+    get_current_user_flexible,
+    get_authorized_domain_ids,
+    require_domain_admin_access,
+    get_student_enrolled_domain_ids,
+)
+from app.services.task_progress_service import verify_student_task_access
 from app.services.file_service import save_upload, get_file_path, delete_file
-from app.services.auth_service import decode_access_token, verify_firebase_token
 from app.config import settings
 
 router = APIRouter(prefix="/curriculum", tags=["Curriculum & Learning Journey"])
 
+ALLOWED_CURRICULUM_EXTENSIONS = {
+    ".pdf", ".docx", ".doc", ".pptx", ".ppt",
+    ".xlsx", ".xls", ".txt", ".md", ".zip",
+    ".png", ".jpg", ".jpeg", ".webp",
+}
 
-def check_admin_domain_access(user: User, domain_id: int, db: Session):
-    """Ensure Domain Admins only manage resources in their assigned domains."""
-    if user.role == UserRole.super_admin:
-        return True
-    if user.role == UserRole.admin:
-        has_domain = db.query(DomainMembership).filter(
-            DomainMembership.user_id == user.id,
-            DomainMembership.domain_id == domain_id,
-            DomainMembership.status == MembershipStatus.active,
-        ).first()
-        total_assigned = db.query(DomainMembership).filter(
-            DomainMembership.user_id == user.id,
-            DomainMembership.status == MembershipStatus.active,
-        ).count()
-        if total_assigned > 0 and not has_domain:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Domain Permission: You are only authorized to manage resources within your assigned domain.",
-            )
-        return True
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-
-
-async def get_current_user_flexible(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    token: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-) -> User:
-    """Authenticate via Bearer header or ?token= query parameter."""
-    auth_token = None
-    if credentials:
-        auth_token = credentials.credentials
-    elif token:
-        auth_token = token
-
-    if not auth_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token is required.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # 1. Try local JWT
-    payload = decode_access_token(auth_token)
-    if payload:
-        email = payload.get("sub")
-        if email:
-            user = db.query(User).filter(User.email == email).first()
-            if user:
-                return user
-
-    # 2. Try Firebase ID token
-    fb_payload = verify_firebase_token(auth_token)
-    if fb_payload:
-        email = fb_payload.get("email")
-        if email:
-            user = db.query(User).filter(User.email == email).first()
-            if user:
-                return user
-
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or expired authentication token.",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+check_admin_domain_access = require_domain_admin_access
 
 
 # ---------------------------------------------------------------------------
@@ -269,17 +217,30 @@ def list_phases(
     domain_id: Optional[int] = Query(None),
     include_unpublished: bool = Query(False),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
-    """List all phases for a domain or all domains."""
+    """List phases with strict role & domain isolation (students never see unpublished phases)."""
     query = db.query(CurriculumPhase).filter(CurriculumPhase.is_archived == False)
 
-    if domain_id:
-        query = query.filter(CurriculumPhase.domain_id == domain_id)
-
-    # Students can only view published phases
-    if current_user.role == UserRole.student and not include_unpublished:
+    if current_user.role == UserRole.student:
+        enrolled_ids = get_student_enrolled_domain_ids(current_user, db)
+        if domain_id is not None:
+            if domain_id not in enrolled_ids:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
+            query = query.filter(CurriculumPhase.domain_id == domain_id)
+        else:
+            query = query.filter(CurriculumPhase.domain_id.in_(enrolled_ids)) if enrolled_ids else query.filter(CurriculumPhase.id == -1)
+        # Unconditionally enforce published-only for students (ignore include_unpublished)
         query = query.filter(CurriculumPhase.is_published == True)
+    else:
+        auth_ids = get_authorized_domain_ids(current_user, db)
+        if domain_id is not None:
+            require_domain_admin_access(current_user, domain_id, db)
+            query = query.filter(CurriculumPhase.domain_id == domain_id)
+        elif auth_ids is not None:
+            query = query.filter(CurriculumPhase.domain_id.in_(auth_ids)) if auth_ids else query.filter(CurriculumPhase.id == -1)
+        if not include_unpublished:
+            query = query.filter(CurriculumPhase.is_published == True)
 
     phases = query.order_by(CurriculumPhase.domain_id, CurriculumPhase.phase_number, CurriculumPhase.order_index).all()
 
@@ -447,9 +408,15 @@ def list_weeks(
     domain_id: int = Query(...),
     phase_number: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
-    """List weeks within a domain and optional phase."""
+    """List weeks within a domain and optional phase with strict domain isolation."""
+    if current_user.role == UserRole.student:
+        if domain_id not in get_student_enrolled_domain_ids(current_user, db):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
+    else:
+        require_domain_admin_access(current_user, domain_id, db)
+
     query = db.query(CurriculumWeek).filter(
         CurriculumWeek.domain_id == domain_id,
         CurriculumWeek.is_archived == False,
@@ -620,9 +587,15 @@ def list_resources(
     week_number: Optional[int] = Query(None),
     session_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
-    """List curriculum resources."""
+    """List curriculum resources with strict domain isolation."""
+    if current_user.role == UserRole.student:
+        if domain_id not in get_student_enrolled_domain_ids(current_user, db):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
+    else:
+        require_domain_admin_access(current_user, domain_id, db)
+
     query = db.query(CurriculumResource).filter(
         CurriculumResource.domain_id == domain_id,
         CurriculumResource.is_archived == False,
@@ -711,13 +684,20 @@ async def upload_document_resource(
     """Admin uploads a document, slide, or code archive resource."""
     check_admin_domain_access(admin, domain_id, db)
 
-    # Validate file size & extension
+    # Validate file extension & size
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_CURRICULUM_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CURRICULUM_EXTENSIONS))}",
+        )
+
     contents = await file.read()
     if len(contents) > 50 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File exceeds maximum allowed size of 50 MB.")
 
     await file.seek(0)
-    stored_path = await save_upload(file)
+    file_info = await save_upload(file, subfolder=f"curriculum_domain_{domain_id}")
 
     try:
         rtype = ResourceType(resource_type)
@@ -732,10 +712,10 @@ async def upload_document_resource(
         title=title.strip(),
         description=description,
         resource_type=rtype,
-        file_url=stored_path,
-        file_name=file.filename,
-        file_type=file.content_type or mimetypes.guess_type(file.filename)[0],
-        file_size_bytes=len(contents),
+        file_url=file_info["stored_path"],
+        file_name=file_info["original_name"],
+        file_type=file_info.get("mime_type") or file.content_type or mimetypes.guess_type(file.filename)[0],
+        file_size_bytes=file_info.get("size_bytes", len(contents)),
         is_mandatory=is_mandatory,
         is_published=is_published,
     )
@@ -765,9 +745,11 @@ def download_resource(
     if not res or not res.file_url:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource file not found.")
 
-    # Student domain check
-    if current_user.role == UserRole.student:
-        if not res.is_published:
+    # Role & domain authorization check
+    if current_user.is_admin:
+        require_domain_admin_access(current_user, res.domain_id, db)
+    elif current_user.role == UserRole.student:
+        if not res.is_published or res.is_archived:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Resource is not published.")
         has_membership = db.query(DomainMembership).filter(
             DomainMembership.user_id == current_user.id,
@@ -780,15 +762,18 @@ def download_resource(
                 detail="You must be an active student of this domain to access this resource.",
             )
 
-    full_path = get_file_path(res.file_url)
-    if not os.path.exists(full_path):
+    try:
+        full_path = get_file_path(res.file_url)
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access to this file path is denied.")
+    except FileNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical file not found on disk.")
 
-    media_type = res.file_type or mimetypes.guess_type(res.file_name or full_path)[0] or "application/octet-stream"
+    media_type = res.file_type or mimetypes.guess_type(res.file_name or str(full_path))[0] or "application/octet-stream"
     return FileResponse(
-        path=full_path,
+        path=str(full_path),
         media_type=media_type,
-        filename=res.file_name or os.path.basename(full_path),
+        filename=res.file_name or os.path.basename(str(full_path)),
     )
 
 
@@ -852,9 +837,15 @@ def list_projects(
     domain_id: int = Query(...),
     phase_number: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
-    """List projects for a domain and optional phase."""
+    """List projects for a domain and optional phase with strict domain isolation."""
+    if current_user.role == UserRole.student:
+        if domain_id not in get_student_enrolled_domain_ids(current_user, db):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
+    else:
+        require_domain_admin_access(current_user, domain_id, db)
+
     query = db.query(CurriculumProject).filter(
         CurriculumProject.domain_id == domain_id,
         CurriculumProject.is_archived == False,
@@ -1062,7 +1053,7 @@ def submit_project(
     project_id: int,
     submit_data: ProjectSubmit,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Student submits or updates project deliverable with strict versioning."""
     if current_user.role != UserRole.student:
@@ -1070,6 +1061,7 @@ def submit_project(
 
     project = db.query(CurriculumProject).filter(
         CurriculumProject.id == project_id,
+        CurriculumProject.is_published == True,
         CurriculumProject.is_archived == False,
     ).first()
     if not project:
@@ -1212,12 +1204,12 @@ def review_project_submission(
 def get_student_journey(
     domain_id: int = Query(...),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Hierarchical Learning Journey for students:
     Domain → Phases → Weeks → Sessions & Resources & Tasks & Projects.
     """
-    # Enforce domain membership
+    # Enforce domain membership / admin scope
     if current_user.role == UserRole.student:
         has_membership = db.query(DomainMembership).filter(
             DomainMembership.user_id == current_user.id,
@@ -1229,6 +1221,8 @@ def get_student_journey(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You are not enrolled in this domain.",
             )
+    else:
+        require_domain_admin_access(current_user, domain_id, db)
 
     domain = db.query(Domain).filter(Domain.id == domain_id).first()
     if not domain:
@@ -1250,11 +1244,17 @@ def get_student_journey(
         ).all()
     }
 
-    # Fetch all tasks in this domain
-    tasks = db.query(Task).filter(
+    # Fetch published, non-archived tasks in this domain and enforce assignment isolation for students
+    raw_tasks = db.query(Task).filter(
         Task.domain_id == domain_id,
         Task.is_published == True,
+        Task.is_archived == False,
     ).all()
+    tasks = (
+        [t for t in raw_tasks if verify_student_task_access(db, current_user, t)]
+        if current_user.role == UserRole.student
+        else raw_tasks
+    )
 
     # Fetch student's submissions for tasks
     student_task_subs = {}
@@ -1272,10 +1272,11 @@ def get_student_journey(
         key = (t.phase_number, t.week_number)
         tasks_by_pw.setdefault(key, []).append(t)
 
-    # Fetch sessions
+    # Fetch published, non-archived sessions
     sessions = db.query(LearningSession).filter(
         LearningSession.domain_id == domain_id,
         LearningSession.is_published == True,
+        LearningSession.is_archived == False,
     ).order_by(LearningSession.session_number).all()
 
     sessions_by_pw: Dict[tuple, List[LearningSession]] = {}
@@ -1504,7 +1505,7 @@ def get_student_journey(
                 "instructions": prj.instructions,
                 "deliverable_format": prj.deliverable_format,
                 "deadline": prj.deadline.isoformat() if prj.deadline else None,
-                "badge_name": prj.associated_badge.name if prj.associated_badge else None,
+                "badge_name": prj.associated_badge.title if prj.associated_badge else None,
                 "milestones": [
                     {
                         "id": m.id,

@@ -10,7 +10,9 @@ from pydantic import BaseModel, EmailStr
 from typing import Optional
 
 from app.database import get_db
-from app.models.user import User, UserRole, AccountStatus
+from app.models.user import User, UserRole, AccountStatus, ADMIN_ROLES
+from app.models.domain import Domain
+from app.models.domain_membership import DomainMembership, MembershipStatus, DomainRole
 from app.models.student_profile import StudentProfile
 from app.models.audit_log import AuditLog
 from app.schemas.user import UserLogin, TokenResponse, UserResponse
@@ -21,9 +23,17 @@ from app.services.auth_service import (
     decode_access_token,
     verify_firebase_token,
 )
+from app.services.audit_service import log_audit
 from app.services.email_service import email_service
 from app.services.file_service import save_upload, get_file_path, delete_file
-from app.middleware.auth import get_current_user, require_admin
+from app.middleware.auth import (
+    get_current_user,
+    require_active,
+    get_current_user_flexible,
+    require_admin,
+    require_domain_admin_access,
+    get_authorized_domain_ids,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 _avatar_bearer = HTTPBearer(auto_error=False)
@@ -41,29 +51,9 @@ AVATAR_MEDIA_TYPES = {
 
 
 async def _get_user_for_avatar(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_avatar_bearer),
-    token: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user_flexible),
 ) -> User:
-    """Authenticate avatar image requests via Authorization header or ?token= query param."""
-    auth_token = credentials.credentials if credentials else token
-    if not auth_token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
-    payload = decode_access_token(auth_token)
-    email = payload.get("sub") if payload else None
-    if not email:
-        fb = verify_firebase_token(auth_token)
-        email = fb.get("email") if fb else None
-
-    if not email:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
-
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-    if user.account_status == AccountStatus.disabled:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account has been disabled. Contact an administrator.")
+    """Authenticate avatar image requests via Authorization header or ?token= query param (active users only)."""
     return user
 
 
@@ -74,6 +64,7 @@ class InviteStudentRequest(BaseModel):
     phone: Optional[str] = None
     team_id: Optional[int] = None
     role_id: Optional[int] = None
+    domain_id: Optional[int] = None
 
 
 class ActivateAccountRequest(BaseModel):
@@ -96,7 +87,27 @@ def invite_or_register_student(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Admin creates a new student account invitation."""
+    """Admin creates a new student account invitation.
+    Domain Admins must invite students into an authorized domain_id.
+    """
+    target_domain_id = req.domain_id
+    if admin_user.role == UserRole.domain_admin:
+        if target_domain_id is None:
+            auth_ids = get_authorized_domain_ids(admin_user, db) or []
+            if len(auth_ids) == 1:
+                target_domain_id = auth_ids[0]
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Domain Admins must specify an authorized domain_id when inviting a student.",
+                )
+        require_domain_admin_access(admin_user, target_domain_id, db)
+
+    if target_domain_id is not None:
+        dom = db.query(Domain).filter(Domain.id == target_domain_id).first()
+        if not dom:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Domain not found")
+
     existing_user = db.query(User).filter(User.email == req.email).first()
     if existing_user:
         raise HTTPException(
@@ -129,15 +140,22 @@ def invite_or_register_student(
     )
     db.add(profile)
 
-    # Log action
-    log = AuditLog(
+    if target_domain_id is not None:
+        db.add(DomainMembership(
+            user_id=new_user.id,
+            domain_id=target_domain_id,
+            status=MembershipStatus.active,
+            role=DomainRole.member,
+        ))
+
+    log_audit(
+        db,
         actor_id=admin_user.id,
         action="INVITE_STUDENT",
         entity_type="user",
         entity_id=new_user.id,
-        details={"email": req.email, "student_id": req.student_id},
+        details={"email": req.email, "student_id": req.student_id, "domain_id": target_domain_id},
     )
-    db.add(log)
     db.commit()
     db.refresh(new_user)
 
@@ -221,6 +239,12 @@ def activate_account(req: ActivateAccountRequest, db: Session = Depends(get_db))
             detail="This account has been disabled. Please contact the community administrator.",
         )
 
+    if user.account_status == AccountStatus.active and user.hashed_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This account is already active. Please sign in or use password reset.",
+        )
+
     user.hashed_password = hash_password(req.password)
     user.account_status = AccountStatus.active
     db.commit()
@@ -261,6 +285,24 @@ def get_current_user_profile(
             "avatar_url": current_user.avatar_url,
         }
 
+    assigned_domains = []
+    if current_user.role == UserRole.domain_admin:
+        memberships = (
+            db.query(DomainMembership, Domain)
+            .join(Domain, DomainMembership.domain_id == Domain.id)
+            .filter(
+                DomainMembership.user_id == current_user.id,
+                DomainMembership.status == MembershipStatus.active,
+                DomainMembership.role == DomainRole.domain_admin,
+                Domain.is_active == True,
+            )
+            .all()
+        )
+        assigned_domains = [
+            {"id": dom.id, "name": dom.name, "code": dom.code}
+            for _, dom in memberships
+        ]
+
     return {
         "id": current_user.id,
         "email": current_user.email,
@@ -269,6 +311,8 @@ def get_current_user_profile(
         "role": current_user.role.value,
         "account_status": current_user.account_status.value,
         "avatar_url": current_user.avatar_url,
+        "assigned_domains": assigned_domains,
+        "domain_ids": [d["id"] for d in assigned_domains],
         "last_login": current_user.last_login,
         "created_at": current_user.created_at,
         "profile": profile_data,
@@ -283,7 +327,7 @@ class ProfileUpdateRequest(BaseModel):
 @router.put("/me")
 def update_current_user_profile(
     req: ProfileUpdateRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
     db: Session = Depends(get_db),
 ):
     """Update personal details for currently authenticated user (student or administrator)."""
@@ -307,7 +351,7 @@ def update_current_user_profile(
 @router.post("/me/avatar")
 async def upload_profile_avatar(
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
     db: Session = Depends(get_db),
 ):
     """Upload or replace the currently authenticated user's profile picture (JPEG, PNG, WebP, max 5 MB)."""
@@ -359,7 +403,7 @@ async def upload_profile_avatar(
 
 @router.delete("/me/avatar")
 def delete_profile_avatar(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
     db: Session = Depends(get_db),
 ):
     """Remove the currently authenticated user's profile picture."""
@@ -445,10 +489,9 @@ def forgot_password(req: PasswordResetRequest, db: Session = Depends(get_db)):
     except Exception as e:
         print(f"[AUTH] Failed to dispatch password reset email: {e}")
 
-    # Return token in response for development convenience
+    # Never leak password reset tokens in public HTTP responses
     return {
         "message": "If this email is registered and active, a password reset link has been dispatched.",
-        "dev_reset_token": reset_token,
     }
 
 

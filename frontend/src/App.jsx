@@ -4,7 +4,7 @@ import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { DomainProvider } from './context/DomainContext';
-import { ProtectedRoute, AdminRoute, SuperAdminRoute } from './components/auth/ProtectedRoute';
+import { ProtectedRoute, AdminRoute, MainAdminRoute, SuperAdminRoute } from './components/auth/ProtectedRoute';
 import AppLayout from './components/layout/AppLayout';
 
 // Pages
@@ -110,9 +110,9 @@ function App() {
             <Route
               path="/email-logs"
               element={
-                <AdminRoute>
+                <MainAdminRoute>
                   <EmailLogsPage />
-                </AdminRoute>
+                </MainAdminRoute>
               }
             />
 

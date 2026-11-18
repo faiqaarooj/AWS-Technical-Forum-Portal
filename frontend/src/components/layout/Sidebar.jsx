@@ -29,7 +29,7 @@ import logoImg from '../../assets/logo.png';
 import UserAvatar from '../common/UserAvatar';
 
 export const Sidebar = ({ onCloseMobile }) => {
-  const { user, logout, isAdmin, isSuperAdmin } = useAuth();
+  const { user, logout, isAdmin, isSuperAdmin, isMainAdmin, isGlobalAdmin } = useAuth();
   const { currentDomain } = useDomain();
   const navigate = useNavigate();
   const location = useLocation();
@@ -88,7 +88,11 @@ export const Sidebar = ({ onCloseMobile }) => {
     { name: 'Teams & Groups', path: '/teams', icon: Layers },
     { name: 'Announcements', path: '/announcements', icon: Megaphone },
     { name: 'Events & Workshops', path: '/events', icon: Calendar },
-    { name: 'Email Logs', path: '/email-logs', icon: Mail },
+    ...(isGlobalAdmin
+      ? [
+          { name: 'Email Logs', path: '/email-logs', icon: Mail },
+        ]
+      : []),
     ...(isSuperAdmin
       ? [
           { name: 'Admin Team & Roles', path: '/admins', icon: Shield },
@@ -234,7 +238,9 @@ export const Sidebar = ({ onCloseMobile }) => {
             />
             <div className="overflow-hidden flex-1">
               <p className="text-xs font-bold truncate text-[var(--text-primary)]">
-                {user?.profile?.full_name || user?.full_name || (isSuperAdmin ? 'Super Admin' : 'Administrator')}
+                {user?.profile?.full_name ||
+                  user?.full_name ||
+                  (isSuperAdmin ? 'Super Admin' : isMainAdmin ? 'Main Admin' : 'Domain Admin')}
               </p>
               <p className="text-[10px] truncate text-[var(--text-secondary)]">
                 {user?.email || 'Admin account'}

@@ -12,7 +12,7 @@ import logoImg from '../../assets/logo.png';
 import toast from 'react-hot-toast';
 
 export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
-  const { user, isAdmin, isSuperAdmin, refreshUser } = useAuth();
+  const { user, isAdmin, isSuperAdmin, isMainAdmin, isDomainAdmin, isGlobalAdmin, refreshUser } = useAuth();
   const { currentDomain, selectDomain, domains, allDomains } = useDomain();
   const outletContext = useOutletContext();
   const [avatarModalOpen, setAvatarModalOpen] = useState(false);
@@ -41,7 +41,7 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
     }
   };
 
-  const domainOptions = isAdmin ? (allDomains.length > 0 ? allDomains : domains) : domains;
+  const domainOptions = isGlobalAdmin ? (allDomains.length > 0 ? allDomains : domains) : domains;
 
   const handleDomainChange = (e) => {
     const val = e.target.value;
@@ -59,7 +59,13 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
     user?.display_name ||
     (isAdmin ? 'Community Admin' : 'Student');
 
-  const roleLabel = isSuperAdmin ? 'Super Admin' : isAdmin ? 'Administrator' : 'Student';
+  const roleLabel = isSuperAdmin
+    ? 'Super Admin'
+    : isMainAdmin
+      ? 'Main Admin'
+      : isDomainAdmin
+        ? 'Domain Admin'
+        : 'Student';
   const crumbPrefix = isAdmin ? 'Admin Portal' : 'Student Portal';
 
   return (
@@ -111,7 +117,7 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
               onChange={handleDomainChange}
               className="max-w-[130px] sm:max-w-[160px] bg-transparent text-xs font-bold text-[var(--text-primary)] outline-none cursor-pointer"
             >
-              {isAdmin && <option value="all">All Domains</option>}
+              {isGlobalAdmin && <option value="all">All Domains</option>}
               {domainOptions.map((dom) => (
                 <option
                   key={dom.id}

@@ -17,13 +17,18 @@ from app.utils.helpers import is_task_overdue
 
 def verify_student_task_access(db: Session, user: User, task: Task) -> bool:
     """Ensure a student has authorized access to a task:
-    1. Student must have active enrollment in the task's domain.
-    2. Task must be assigned to all, or assigned to student directly / student's team.
+    1. Task must be published and not archived (students never access drafts).
+    2. Student must have active enrollment in the task's domain.
+    3. Task must be assigned to all, or assigned to student directly / student's team.
     """
-    if user.role in (UserRole.admin, UserRole.super_admin):
+    if user.is_admin:
         return True
 
-    # 1. Domain enrollment check
+    # 1. Published & non-archived check
+    if not task.is_published or getattr(task, "is_archived", False):
+        return False
+
+    # 2. Domain enrollment check
     if task.domain_id:
         enrolled = db.query(DomainMembership).filter(
             DomainMembership.user_id == user.id,
@@ -154,7 +159,7 @@ def resolve_task_document(db: Session, task: Task) -> Optional[Dict[str, Any]]:
     from app.services.file_service import get_file_path
 
     s_obj = db.query(LearningSession).filter(LearningSession.id == task.session_id).first()
-    if not s_obj or not s_obj.resources:
+    if not s_obj or not s_obj.is_published or getattr(s_obj, "is_archived", False) or not s_obj.resources:
         return None
 
     for r in s_obj.resources:

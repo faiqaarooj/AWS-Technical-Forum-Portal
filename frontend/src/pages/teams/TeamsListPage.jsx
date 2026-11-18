@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { teamsAPI, studentsAPI } from '../../services/api';
+import { teamsAPI } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 import TopBar from '../../components/layout/TopBar';
 import Button from '../../components/common/Button';
 import Input, { Textarea } from '../../components/common/Input';
@@ -18,6 +19,7 @@ import {
 import toast from 'react-hot-toast';
 
 export const TeamsListPage = () => {
+  const { isAdmin } = useAuth();
   const [teams, setTeams] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedTeam, setSelectedTeam] = useState(null);
@@ -90,16 +92,22 @@ export const TeamsListPage = () => {
     <div className="flex-1 flex flex-col">
       <TopBar
         title="Teams & Builder Groups"
-        subtitle="Manage student builder divisions, track leaders, and organize functional units"
+        subtitle={
+          isAdmin
+            ? 'Manage student builder divisions, track leaders, and organize functional units'
+            : 'View community builder divisions and your assigned team'
+        }
         actions={
-          <Button
-            variant="primary"
-            size="sm"
-            icon={PlusCircle}
-            onClick={() => setIsCreateOpen(true)}
-          >
-            Create Team
-          </Button>
+          isAdmin ? (
+            <Button
+              variant="primary"
+              size="sm"
+              icon={PlusCircle}
+              onClick={() => setIsCreateOpen(true)}
+            >
+              Create Team
+            </Button>
+          ) : null
         }
       />
 
@@ -109,12 +117,18 @@ export const TeamsListPage = () => {
         ) : teams.length === 0 ? (
           <EmptyState
             title="No teams created yet"
-            message="Create functional groups like Cloud Architecture, DevOps, or Web Development."
+            message={
+              isAdmin
+                ? 'Create functional groups like Cloud Architecture, DevOps, or Web Development.'
+                : 'Teams will appear here once configured by community administrators.'
+            }
             icon={Layers}
             action={
-              <Button variant="primary" size="sm" onClick={() => setIsCreateOpen(true)}>
-                Create First Team
-              </Button>
+              isAdmin ? (
+                <Button variant="primary" size="sm" onClick={() => setIsCreateOpen(true)}>
+                  Create First Team
+                </Button>
+              ) : null
             }
           />
         ) : (
@@ -193,18 +207,22 @@ export const TeamsListPage = () => {
                         />
                         <div>
                           <div className="font-semibold text-[#172B24]">{m.full_name}</div>
-                          <div className="text-[11px] text-[#64756B]">
-                            {m.student_id} • {m.email}
-                          </div>
+                          {isAdmin && (
+                            <div className="text-[11px] text-[#64756B]">
+                              {m.student_id} • {m.email}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <button
-                        onClick={() => handleRemoveMember(m.id)}
-                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                        title="Remove from team"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isAdmin && (
+                        <button
+                          onClick={() => handleRemoveMember(m.id)}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          title="Remove from team"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>

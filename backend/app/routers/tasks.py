@@ -19,7 +19,13 @@ from app.models.email_notification import EmailNotification
 from app.models.team import Team
 from app.models.user import User, UserRole
 from app.schemas.task import TaskCreate, TaskUpdate, TaskResponse
-from app.middleware.auth import require_admin, get_current_user
+from app.middleware.auth import (
+    require_active,
+    require_admin,
+    get_authorized_domain_ids,
+    require_domain_admin_access,
+)
+from app.services.audit_service import log_audit
 from app.models.task_progress import StudentTaskProgress, StudentChecklistProgress, StudentProgressStatus
 from app.services.task_progress_service import (
     verify_student_task_access,
@@ -169,21 +175,22 @@ def list_tasks(
     domain_id: Optional[int] = None,
     domain_code: Optional[str] = None,
     session_id: Optional[int] = None,
+    include_archived: bool = Query(False),
     page: int = 1,
     page_size: int = 50,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """List tasks with strict domain workspace isolation.
-    - Admin sees all tasks across all domains or filtered by domain.
-    - Students ONLY see tasks for the domains in which they are actively enrolled.
-    - Students NEVER see unpublished/draft tasks.
+    - Super/Main Admin sees tasks across all domains or filtered by domain.
+    - Domain Admin ONLY sees tasks in their assigned domain(s).
+    - Students ONLY see published, non-archived tasks in their enrolled domains.
     """
     query = db.query(Task)
 
     if current_user.role == UserRole.student:
-        # Enforce publication status: students must not see unpublished/draft tasks
-        query = query.filter(Task.is_published == True)
+        # Enforce publication & non-archived status: students must not see drafts or archived tasks
+        query = query.filter(Task.is_published == True, Task.is_archived == False)
 
         sp = current_user.student_profile
         team_id = sp.team_id if sp else None
@@ -233,13 +240,22 @@ def list_tasks(
                 )
             )
     else:
-        # Admin / staff filters
+        # Admin / staff filters with fail-closed Domain Admin scoping
+        if not include_archived:
+            query = query.filter(Task.is_archived == False)
+        auth_ids = get_authorized_domain_ids(current_user, db)
         if domain_id is not None:
+            require_domain_admin_access(current_user, domain_id, db)
             query = query.filter(Task.domain_id == domain_id)
         elif domain_code and domain_code.strip():
             dom = db.query(Domain).filter(Domain.code == domain_code.strip()).first()
             if dom:
+                require_domain_admin_access(current_user, dom.id, db)
                 query = query.filter(Task.domain_id == dom.id)
+            else:
+                query = query.filter(Task.id == -1)
+        elif auth_ids is not None:
+            query = query.filter(Task.domain_id.in_(auth_ids)) if auth_ids else query.filter(Task.id == -1)
 
     if session_id is not None:
         query = query.filter(Task.session_id == session_id)
@@ -335,6 +351,8 @@ def create_task(
     admin_user: User = Depends(require_admin),
 ):
     """Admin creates a new task with assignees, session reference, and deliverables."""
+    require_domain_admin_access(admin_user, req.domain_id, db)
+
     task = Task(
         title=req.title.strip(),
         description=req.description,
@@ -347,6 +365,7 @@ def create_task(
         related_resource_id=req.related_resource_id,
         is_mandatory=req.is_mandatory if req.is_mandatory is not None else True,
         is_published=req.is_published if req.is_published is not None else True,
+        is_archived=False,
         phase_number=req.phase_number or 1,
         week_number=req.week_number or 1,
         order_index=req.order_index or 0,
@@ -370,48 +389,56 @@ def create_task(
         assignment = TaskAssignment(task_id=task.id, team_id=tid)
         db.add(assignment)
 
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="CREATE_TASK",
+        entity_type="task",
+        entity_id=task.id,
+        details={"title": task.title, "domain_id": task.domain_id, "is_published": task.is_published},
+    )
     db.commit()
     db.refresh(task)
 
-    # Dispatch Task Assignment Emails
-    try:
-        recipients = []
-        if req.assigned_user_ids:
-            recipients = db.query(User).filter(User.id.in_(req.assigned_user_ids)).all()
-        elif req.assigned_team_ids:
-            profiles = db.query(StudentProfile).filter(StudentProfile.team_id.in_(req.assigned_team_ids)).all()
-            user_ids = [p.user_id for p in profiles if p.user_id]
-            recipients = db.query(User).filter(User.id.in_(user_ids)).all()
-        elif req.assignment_type == "all" and task.domain_id:
-            # Notify members of this domain
-            memberships = db.query(DomainMembership).filter(
-                DomainMembership.domain_id == task.domain_id,
-                DomainMembership.status == MembershipStatus.active,
-            ).limit(20).all()
-            user_ids = [m.user_id for m in memberships]
-            recipients = db.query(User).filter(User.id.in_(user_ids)).all()
+    # Dispatch Task Assignment Emails ONLY when task is published (never for drafts)
+    if task.is_published:
+        try:
+            recipients = []
+            if req.assigned_user_ids:
+                recipients = db.query(User).filter(User.id.in_(req.assigned_user_ids)).all()
+            elif req.assigned_team_ids:
+                profiles = db.query(StudentProfile).filter(StudentProfile.team_id.in_(req.assigned_team_ids)).all()
+                user_ids = [p.user_id for p in profiles if p.user_id]
+                recipients = db.query(User).filter(User.id.in_(user_ids)).all()
+            elif req.assignment_type == "all" and task.domain_id:
+                memberships = db.query(DomainMembership).filter(
+                    DomainMembership.domain_id == task.domain_id,
+                    DomainMembership.status == MembershipStatus.active,
+                ).all()
+                user_ids = [m.user_id for m in memberships]
+                recipients = db.query(User).filter(User.id.in_(user_ids), User.role == UserRole.student).all()
 
-        domain_name = task.domain.name if task.domain else "General"
-        deadline_str = task.deadline.strftime("%d %B %Y, %I:%M %p") if task.deadline else "No deadline"
+            domain_name = task.domain.name if task.domain else "General"
+            deadline_str = task.deadline.strftime("%d %B %Y, %I:%M %p") if task.deadline else "No deadline"
 
-        for u in recipients:
-            sp = u.student_profile
-            email_service.dispatch_email(
-                db=db,
-                event_type="task_assigned",
-                recipient_email=u.email,
-                template_data={
-                    "name": sp.full_name if sp else u.email.split("@")[0],
-                    "task_title": task.title,
-                    "domain_name": domain_name,
-                    "priority": task.priority.value,
-                    "deadline": deadline_str,
-                },
-                recipient_user_id=u.id,
-                idempotency_key=f"task-assign-{task.id}-{u.id}",
-            )
-    except Exception as e:
-        print(f"[TASKS] Failed to dispatch task assignment emails: {e}")
+            for u in recipients:
+                sp = u.student_profile
+                email_service.dispatch_email(
+                    db=db,
+                    event_type="task_assigned",
+                    recipient_email=u.email,
+                    template_data={
+                        "name": sp.full_name if sp else u.display_name,
+                        "task_title": task.title,
+                        "domain_name": domain_name,
+                        "priority": task.priority.value,
+                        "deadline": deadline_str,
+                    },
+                    recipient_user_id=u.id,
+                    idempotency_key=f"task-assign-{task.id}-{u.id}",
+                )
+        except Exception as e:
+            print(f"[TASKS] Failed to dispatch task assignment emails: {e}")
 
     return {"message": "Task created successfully", "id": task.id}
 
@@ -422,20 +449,23 @@ def check_deadline_reminders(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Automated deadline condition checker:
-    Finds tasks with deadlines arriving within hours_threshold (default: 48h)
-    and dispatches reminder notifications to students who have not yet submitted.
-    """
+    """Automated deadline condition checker (scoped to authorized domains for Domain Admins, published non-archived tasks only)."""
     now = datetime.utcnow()
     cutoff = now + timedelta(hours=req.hours_threshold)
 
-    # Active tasks with deadline between now and cutoff (or overdue up to 24h)
-    upcoming_tasks = db.query(Task).filter(
+    auth_ids = get_authorized_domain_ids(admin_user, db)
+    q = db.query(Task).filter(
         Task.deadline.isnot(None),
         Task.deadline >= now - timedelta(hours=24),
         Task.deadline <= cutoff,
+        Task.is_published == True,
+        Task.is_archived == False,
         Task.status != TaskStatus.approved,
-    ).all()
+    )
+    if auth_ids is not None:
+        q = q.filter(Task.domain_id.in_(auth_ids)) if auth_ids else q.filter(Task.id == -1)
+
+    upcoming_tasks = q.all()
 
     results = []
     total_reminders = 0
@@ -510,6 +540,7 @@ def get_task_pending_assignees(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    require_domain_admin_access(admin_user, task.domain_id, db)
 
     assignees = get_task_assignee_users(db, task)
     submissions_by_user = {}
@@ -591,6 +622,7 @@ def send_task_reminder(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    require_domain_admin_access(admin_user, task.domain_id, db)
 
     assignees = get_task_assignee_users(db, task)
     submitted_user_ids = {
@@ -662,9 +694,9 @@ def get_task(
     task_id: int,
     student_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
-    """Get detailed task information with domain isolation."""
+    """Get detailed task information with strict domain isolation."""
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
@@ -678,7 +710,7 @@ def get_task(
             )
         target_student_id = current_user.id
     else:
-        # Admin / Super Admin can optionally inspect a specific student's state
+        require_domain_admin_access(current_user, task.domain_id, db)
         target_student_id = student_id
 
     if target_student_id:
@@ -745,6 +777,9 @@ def update_task(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    require_domain_admin_access(admin_user, task.domain_id, db)
+    if data.domain_id is not None and data.domain_id != task.domain_id:
+        require_domain_admin_access(admin_user, data.domain_id, db)
 
     if data.title is not None:
         task.title = data.title.strip()
@@ -798,8 +833,42 @@ def update_task(
             for tid in data.assigned_team_ids:
                 db.add(TaskAssignment(task_id=task.id, team_id=tid))
 
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="UPDATE_TASK",
+        entity_type="task",
+        entity_id=task.id,
+        details={"title": task.title, "domain_id": task.domain_id, "is_published": task.is_published},
+    )
     db.commit()
     return {"message": "Task updated successfully", "id": task.id}
+
+
+@router.patch("/{task_id}/archive")
+def archive_task(
+    task_id: int,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
+    """Admin archives a task safely without deleting historical submissions or student progress."""
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    require_domain_admin_access(admin_user, task.domain_id, db)
+
+    task.is_archived = True
+    task.is_published = False
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="ARCHIVE_TASK",
+        entity_type="task",
+        entity_id=task.id,
+        details={"title": task.title, "domain_id": task.domain_id},
+    )
+    db.commit()
+    return {"message": "Task archived safely (historical submissions and progress preserved).", "id": task.id}
 
 
 class TaskReorderItem(BaseModel):
@@ -817,10 +886,11 @@ def reorder_tasks(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Admin reorders tasks by setting order_index."""
+    """Admin reorders tasks by setting order_index (domain-scoped)."""
     for item in req.items:
         t = db.query(Task).filter(Task.id == item.id).first()
         if t:
+            require_domain_admin_access(admin_user, t.domain_id, db)
             t.order_index = item.order_index
     db.commit()
     return {"message": "Tasks reordered successfully"}
@@ -831,7 +901,7 @@ def toggle_checklist_item(
     task_id: int,
     req: ToggleChecklistRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Isolate checklist completion per student without modifying the shared task definition."""
     task = db.query(Task).filter(Task.id == task_id).first()
@@ -845,6 +915,8 @@ def toggle_checklist_item(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access Denied: You are not assigned to this task or not enrolled in its domain."
             )
+    else:
+        require_domain_admin_access(current_user, task.domain_id, db)
 
     # Locate checklist item in master task definition
     checklist = list(task.checklist or [])
@@ -909,10 +981,10 @@ def update_task_status(
     task_id: int,
     req: UpdateTaskStatusRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """Update task status:
-    - Admins update global task lifecycle status.
+    - Admins update global task lifecycle status (domain-scoped).
     - Students update ONLY their own personal task progress (not_started / in_progress).
     - Students are strictly forbidden from approving their own tasks or mutating shared task data.
     """
@@ -920,8 +992,9 @@ def update_task_status(
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
-    # 1. Admin & Super Admin: global task status management
-    if current_user.role in (UserRole.admin, UserRole.super_admin):
+    # 1. Admin: global task status management
+    if current_user.is_admin:
+        require_domain_admin_access(current_user, task.domain_id, db)
         valid_statuses = [s.value for s in TaskStatus]
         if req.status not in valid_statuses:
             raise HTTPException(
@@ -980,16 +1053,32 @@ def delete_task(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Admin deletes a task."""
+    """Admin deletes a task ONLY if it has zero student submissions or progress; otherwise requires archiving."""
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    require_domain_admin_access(admin_user, task.domain_id, db)
 
-    # Explicitly remove associated submissions, assignments, and student progress records
-    db.query(Submission).filter(Submission.task_id == task_id).delete()
+    has_submissions = db.query(Submission.id).filter(Submission.task_id == task_id).first() is not None
+    has_progress = db.query(StudentTaskProgress.id).filter(StudentTaskProgress.task_id == task_id).first() is not None
+    if has_submissions or has_progress:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot permanently delete a task with existing student submissions or progress. Archive it instead via PATCH /api/v1/tasks/{task_id}/archive.",
+        )
+
+    title_copy = task.title
+    domain_copy = task.domain_id
     db.query(TaskAssignment).filter(TaskAssignment.task_id == task_id).delete()
-    db.query(StudentTaskProgress).filter(StudentTaskProgress.task_id == task_id).delete()
     db.query(StudentChecklistProgress).filter(StudentChecklistProgress.task_id == task_id).delete()
     db.delete(task)
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="DELETE_TASK",
+        entity_type="task",
+        entity_id=task_id,
+        details={"title": title_copy, "domain_id": domain_copy},
+    )
     db.commit()
     return {"message": "Task deleted successfully"}

@@ -57,11 +57,11 @@ def seed():
             db.flush()
             created_teams[name] = team
 
-        # 3. Create Admin User
+        # 3. Create Super Admin User
         admin_user = User(
             email="admin@awssbgl.lgu.edu.pk",
             hashed_password=hash_password("admin123"),
-            role=UserRole.admin,
+            role=UserRole.super_admin,
             account_status=AccountStatus.active,
         )
         db.add(admin_user)

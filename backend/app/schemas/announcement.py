@@ -10,6 +10,8 @@ class AnnouncementCreate(BaseModel):
     title: str
     body: str
     audience: Optional[str] = "all"
+    domain_id: Optional[int] = None
+    is_published: Optional[bool] = True
 
 
 class AnnouncementUpdate(BaseModel):
@@ -17,6 +19,9 @@ class AnnouncementUpdate(BaseModel):
     title: Optional[str] = None
     body: Optional[str] = None
     audience: Optional[str] = None
+    domain_id: Optional[int] = None
+    is_published: Optional[bool] = None
+    is_archived: Optional[bool] = None
 
 
 class AnnouncementResponse(BaseModel):
@@ -25,6 +30,9 @@ class AnnouncementResponse(BaseModel):
     title: str
     body: str
     audience: Optional[str] = None
+    domain_id: Optional[int] = None
+    is_published: bool = True
+    is_archived: bool = False
     published_at: datetime
     created_by: Optional[int] = None
     created_at: datetime

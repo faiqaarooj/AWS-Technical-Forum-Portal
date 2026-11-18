@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from app.database import get_db
 from app.models.system_setting import SystemSetting
 from app.models.user import User
-from app.models.audit_log import AuditLog
 from app.middleware.auth import require_super_admin
+from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/settings", tags=["System Settings"])
 
@@ -56,19 +56,19 @@ def update_appearance(
         setting.value = mode
         setting.updated_at = datetime.now(timezone.utc)
 
-    # Log audit event
-    audit = AuditLog(
-        user_id=super_admin.id,
-        action="update_global_appearance",
-        resource_type="system_settings",
-        resource_id=1,
+    log_audit(
+        db,
+        actor_id=super_admin.id,
+        action="UPDATE_GLOBAL_APPEARANCE",
+        entity_type="system_settings",
+        entity_id=None,
         details={
+            "key": "global_theme",
             "old_mode": old_mode,
             "new_mode": mode,
             "updated_by": super_admin.email,
         },
     )
-    db.add(audit)
     db.commit()
     db.refresh(setting)
 

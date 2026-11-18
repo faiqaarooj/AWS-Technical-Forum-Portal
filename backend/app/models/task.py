@@ -54,6 +54,7 @@ class Task(Base):
     submission_format = Column(String(100), default="github_or_link", nullable=True)
     related_resource_id = Column(String(100), nullable=True)
     is_published = Column(Boolean, default=True, nullable=False)
+    is_archived = Column(Boolean, default=False, nullable=False)
     order_index = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

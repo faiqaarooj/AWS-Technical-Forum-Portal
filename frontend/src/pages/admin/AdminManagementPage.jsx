@@ -39,7 +39,7 @@ export const AdminManagementPage = () => {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [createLoading, setCreateLoading] = useState(false);
   const [newEmail, setNewEmail] = useState('');
-  const [newRole, setNewRole] = useState('admin');
+  const [newRole, setNewRole] = useState('domain_admin');
   const [selectedDomains, setSelectedDomains] = useState([1]);
   const [customPassword, setCustomPassword] = useState('');
 
@@ -50,7 +50,7 @@ export const AdminManagementPage = () => {
 
   // Edit / Status Modal
   const [editAdmin, setEditAdmin] = useState(null);
-  const [editRole, setEditRole] = useState('admin');
+  const [editRole, setEditRole] = useState('domain_admin');
   const [editDomains, setEditDomains] = useState([]);
   const [editLoading, setEditLoading] = useState(false);
 
@@ -92,7 +92,7 @@ export const AdminManagementPage = () => {
       const res = await adminsAPI.create({
         email: newEmail,
         role: newRole,
-        domain_ids: newRole === 'super_admin' ? [] : selectedDomains,
+        domain_ids: newRole === 'domain_admin' ? selectedDomains : [],
         initial_password: customPassword || undefined,
       });
 
@@ -146,7 +146,7 @@ export const AdminManagementPage = () => {
     try {
       await adminsAPI.update(editAdmin.id, {
         role: editRole,
-        domain_ids: editRole === 'super_admin' ? [] : editDomains,
+        domain_ids: editRole === 'domain_admin' ? editDomains : [],
       });
       toast.success('Administrator permissions updated');
       setEditAdmin(null);
@@ -273,8 +273,13 @@ export const AdminManagementPage = () => {
                             <Shield className="w-3 h-3" />
                             Super Admin
                           </span>
+                        ) : adm.role === 'main_admin' ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
+                            <ShieldCheck className="w-3 h-3" />
+                            Main Admin
+                          </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-400 border border-blue-500/30">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-600 border border-blue-500/30">
                             <ShieldCheck className="w-3 h-3" />
                             Domain Admin
                           </span>
@@ -282,8 +287,8 @@ export const AdminManagementPage = () => {
                       </td>
 
                       <td className="py-3.5 px-4">
-                        {adm.role === 'super_admin' ? (
-                          <span className="text-[11px] font-medium text-[#94a3b8] italic">
+                        {adm.role === 'super_admin' || adm.role === 'main_admin' ? (
+                          <span className="text-[11px] font-medium text-[#64756B] italic">
                             All Workspaces (Global)
                           </span>
                         ) : adm.assigned_domains?.length > 0 ? (
@@ -398,12 +403,13 @@ export const AdminManagementPage = () => {
             value={newRole}
             onChange={(e) => setNewRole(e.target.value)}
             options={[
-              { label: 'Domain Administrator (Track Lead)', value: 'admin' },
+              { label: 'Domain Administrator (Assigned Track Only)', value: 'domain_admin' },
+              { label: 'Main Administrator (Community-Wide Ops)', value: 'main_admin' },
               { label: 'Super Administrator (Universal Authority)', value: 'super_admin' },
             ]}
           />
 
-          {newRole === 'admin' && (
+          {newRole === 'domain_admin' && (
             <div>
               <label className="block text-xs font-semibold text-[#b5b5b5] mb-2">
                 Assign Technical Domains *
@@ -561,12 +567,13 @@ export const AdminManagementPage = () => {
             value={editRole}
             onChange={(e) => setEditRole(e.target.value)}
             options={[
-              { label: 'Domain Administrator (Track Lead)', value: 'admin' },
+              { label: 'Domain Administrator (Assigned Track Only)', value: 'domain_admin' },
+              { label: 'Main Administrator (Community-Wide Ops)', value: 'main_admin' },
               { label: 'Super Administrator (Universal Authority)', value: 'super_admin' },
             ]}
           />
 
-          {editRole === 'admin' && (
+          {editRole === 'domain_admin' && (
             <div>
               <label className="block text-xs font-semibold text-[#b5b5b5] mb-2">
                 Assigned Technical Domains

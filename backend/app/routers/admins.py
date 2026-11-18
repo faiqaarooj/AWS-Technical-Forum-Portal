@@ -1,36 +1,49 @@
-"""Admins router — Super Admin management of Domain Administrators."""
+"""Admins router — Super Admin management of Super Admins, Main Admins, and Domain Admins."""
 
 import uuid
 from typing import Optional, List
-from datetime import datetime, timezone, timedelta
+from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr
 
 from app.database import get_db
-from app.models.user import User, UserRole, AccountStatus
+from app.models.user import User, UserRole, AccountStatus, ADMIN_ROLES, normalize_user_role
 from app.models.domain import Domain
 from app.models.domain_membership import DomainMembership, MembershipStatus, DomainRole
-from app.models.audit_log import AuditLog
 from app.middleware.auth import require_super_admin
 from app.services.auth_service import create_access_token, hash_password
-from app.services.email_service import email_service
+from app.services.audit_service import log_audit
 from app.config import settings
 
 router = APIRouter(prefix="/admins", tags=["Admin Management"])
 
+ALLOWED_ADMIN_ROLES = {UserRole.super_admin, UserRole.main_admin, UserRole.domain_admin}
+
 
 class AdminCreateRequest(BaseModel):
     email: EmailStr
-    role: str = "admin"  # "admin" or "super_admin"
+    full_name: Optional[str] = None
+    role: str = "domain_admin"  # "super_admin", "main_admin", or "domain_admin"
     domain_ids: Optional[List[int]] = []
     initial_password: Optional[str] = None
 
 
 class AdminUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
     role: Optional[str] = None
     account_status: Optional[str] = None  # active, disabled
     domain_ids: Optional[List[int]] = None
+
+
+def _parse_admin_role(raw_role: str) -> UserRole:
+    parsed = normalize_user_role(raw_role)
+    if parsed not in ALLOWED_ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid admin role. Must be one of: super_admin, main_admin, domain_admin (generic 'admin' is retired).",
+        )
+    return parsed
 
 
 @router.get("")
@@ -39,16 +52,16 @@ def list_admins(
     super_admin: User = Depends(require_super_admin),
 ):
     """Super Admin: List all administrators and their domain assignments."""
-    admins = db.query(User).filter(User.role.in_([UserRole.admin, UserRole.super_admin])).all()
+    admins = db.query(User).filter(User.role.in_(ADMIN_ROLES)).order_by(User.id.asc()).all()
 
     items = []
     for a in admins:
-        # Get assigned domains
         memberships = (
             db.query(DomainMembership)
             .filter(
                 DomainMembership.user_id == a.id,
                 DomainMembership.status == MembershipStatus.active,
+                DomainMembership.role == DomainRole.domain_admin,
             )
             .all()
         )
@@ -82,9 +95,7 @@ def create_admin(
     db: Session = Depends(get_db),
     super_admin: User = Depends(require_super_admin),
 ):
-    """Super Admin provisions a new Administrator or Super Admin:
-    Generates an instant activation token & 1-click URL with copyable code.
-    """
+    """Super Admin provisions a new Super Admin, Main Admin, or Domain Admin."""
     existing = db.query(User).filter(User.email == req.email).first()
     if existing:
         raise HTTPException(
@@ -92,11 +103,25 @@ def create_admin(
             detail=f"An account with email {req.email} already exists (role: {existing.role.value}).",
         )
 
-    assigned_role = UserRole.super_admin if req.role == "super_admin" else UserRole.admin
-    raw_password = req.initial_password or f"Admin@{uuid.uuid4().hex[:6]}"
+    assigned_role = _parse_admin_role(req.role)
+    domain_ids = list(dict.fromkeys(req.domain_ids or []))
+
+    if assigned_role == UserRole.domain_admin and not domain_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Domain Admin accounts must be assigned to at least one domain.",
+        )
+
+    for did in domain_ids:
+        dom = db.query(Domain).filter(Domain.id == did).first()
+        if not dom:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Domain ID {did} does not exist")
+
+    raw_password = req.initial_password or f"Admin@{uuid.uuid4().hex[:8]}"
 
     user = User(
         email=req.email,
+        full_name=req.full_name.strip() if req.full_name and req.full_name.strip() else None,
         hashed_password=hash_password(raw_password),
         role=assigned_role,
         account_status=AccountStatus.active,
@@ -104,12 +129,8 @@ def create_admin(
     db.add(user)
     db.flush()
 
-    # Assign Domain Memberships for Domain Admins
-    if req.domain_ids:
-        for did in req.domain_ids:
-            dom = db.query(Domain).filter(Domain.id == did).first()
-            if not dom:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Domain ID {did} does not exist")
+    if assigned_role == UserRole.domain_admin:
+        for did in domain_ids:
             db.add(DomainMembership(
                 user_id=user.id,
                 domain_id=did,
@@ -117,30 +138,34 @@ def create_admin(
                 status=MembershipStatus.active,
             ))
 
-    # Single-use activation token
     activation_token = create_access_token(
         data={"sub": user.email, "type": "activation"},
         expires_delta=timedelta(days=7),
     )
     activation_code = uuid.uuid4().hex[:8].upper()
-
     portal_url = settings.PORTAL_BASE_URL.rstrip("/")
     setup_link = f"{portal_url}/activate?token={activation_token}"
 
-    audit = AuditLog(
+    log_audit(
+        db,
         actor_id=super_admin.id,
         action="CREATE_ADMIN",
         entity_type="user",
         entity_id=user.id,
-        details={"email": user.email, "role": assigned_role.value, "domains": req.domain_ids},
+        details={
+            "email": user.email,
+            "role": assigned_role.value,
+            "domain_ids": domain_ids if assigned_role == UserRole.domain_admin else [],
+        },
     )
-    db.add(audit)
     db.commit()
 
     return {
         "message": f"Administrator {user.email} created successfully",
         "id": user.id,
         "email": user.email,
+        "full_name": user.full_name,
+        "display_name": user.display_name,
         "role": user.role.value,
         "initial_password": raw_password,
         "activation_code": activation_code,
@@ -155,55 +180,147 @@ def update_admin(
     db: Session = Depends(get_db),
     super_admin: User = Depends(require_super_admin),
 ):
-    """Super Admin updates an administrator's role, status, or assigned domains."""
+    """Super Admin updates an administrator's name, role, status, or assigned domains."""
     user = db.query(User).filter(User.id == admin_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Administrator not found")
 
-    if user.id == super_admin.id and req.account_status == "disabled":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot deactivate your own Super Admin account.")
+    if user.role not in ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target account is not an administrator. Manage students via Student Management.",
+        )
 
-    if req.role in ("admin", "super_admin"):
-        user.role = UserRole(req.role)
+    old_role = user.role.value
+    old_status = user.account_status.value
 
-    if req.account_status in [s.value for s in AccountStatus]:
+    if user.id == super_admin.id:
+        if req.account_status == AccountStatus.disabled.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot deactivate your own Super Admin account.",
+            )
+        if req.role is not None and _parse_admin_role(req.role) != UserRole.super_admin:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot demote your own Super Admin role.",
+            )
+
+    new_role = user.role
+    if req.role is not None:
+        new_role = _parse_admin_role(req.role)
+        user.role = new_role
+
+    if req.full_name is not None:
+        user.full_name = req.full_name.strip() or None
+
+    if req.account_status is not None:
+        if req.account_status not in [s.value for s in AccountStatus]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid account status")
         user.account_status = AccountStatus(req.account_status)
 
-    if req.domain_ids is not None:
-        # Validate all domain IDs first
-        for did in req.domain_ids:
-            dom = db.query(Domain).filter(Domain.id == did).first()
-            if not dom:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Domain ID {did} does not exist")
-        # Re-sync domain memberships
-        db.query(DomainMembership).filter(DomainMembership.user_id == user.id).delete()
-        for did in req.domain_ids:
-            db.add(DomainMembership(
-                user_id=user.id,
-                domain_id=did,
-                role=DomainRole.domain_admin,
-                status=MembershipStatus.active,
-            ))
+    domain_ids_to_sync = req.domain_ids
+    if new_role == UserRole.domain_admin:
+        if domain_ids_to_sync is None:
+            existing_da = (
+                db.query(DomainMembership)
+                .filter(
+                    DomainMembership.user_id == user.id,
+                    DomainMembership.status == MembershipStatus.active,
+                    DomainMembership.role == DomainRole.domain_admin,
+                )
+                .count()
+            )
+            if existing_da == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Domain Admin accounts must be assigned to at least one domain.",
+                )
+        else:
+            unique_dids = list(dict.fromkeys(domain_ids_to_sync))
+            if not unique_dids:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Domain Admin accounts must be assigned to at least one domain.",
+                )
+            for did in unique_dids:
+                if not db.query(Domain).filter(Domain.id == did).first():
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Domain ID {did} does not exist")
+            db.query(DomainMembership).filter(
+                DomainMembership.user_id == user.id,
+                DomainMembership.role == DomainRole.domain_admin,
+            ).delete()
+            for did in unique_dids:
+                existing_mem = db.query(DomainMembership).filter_by(user_id=user.id, domain_id=did).first()
+                if existing_mem:
+                    existing_mem.role = DomainRole.domain_admin
+                    existing_mem.status = MembershipStatus.active
+                else:
+                    db.add(DomainMembership(
+                        user_id=user.id,
+                        domain_id=did,
+                        role=DomainRole.domain_admin,
+                        status=MembershipStatus.active,
+                    ))
+    elif domain_ids_to_sync is not None:
+        # Global roles do not require scoped domain_admin rows; clear if explicitly requested
+        db.query(DomainMembership).filter(
+            DomainMembership.user_id == user.id,
+            DomainMembership.role == DomainRole.domain_admin,
+        ).delete()
 
+    log_audit(
+        db,
+        actor_id=super_admin.id,
+        action="UPDATE_ADMIN",
+        entity_type="user",
+        entity_id=user.id,
+        details={
+            "email": user.email,
+            "old_role": old_role,
+            "new_role": user.role.value,
+            "old_status": old_status,
+            "new_status": user.account_status.value,
+            "domain_ids": domain_ids_to_sync,
+        },
+    )
     db.commit()
-    return {"message": "Administrator updated successfully", "id": user.id}
+    return {"message": "Administrator updated successfully", "id": user.id, "role": user.role.value}
 
 
 @router.delete("/{admin_id}")
-def delete_admin(
+def revoke_admin(
     admin_id: int,
     db: Session = Depends(get_db),
     super_admin: User = Depends(require_super_admin),
 ):
-    """Super Admin revokes/deletes an administrator."""
+    """Super Admin revokes an administrator safely (disables account & strips admin domain memberships, preserving audit history)."""
     user = db.query(User).filter(User.id == admin_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Administrator not found")
 
+    if user.role not in ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target account is not an administrator.",
+        )
+
     if user.id == super_admin.id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete yourself.")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot revoke your own Super Admin account.")
 
-    db.delete(user)
+    user.account_status = AccountStatus.disabled
+    db.query(DomainMembership).filter(
+        DomainMembership.user_id == user.id,
+        DomainMembership.role == DomainRole.domain_admin,
+    ).update({"status": MembershipStatus.removed})
+
+    log_audit(
+        db,
+        actor_id=super_admin.id,
+        action="REVOKE_ADMIN",
+        entity_type="user",
+        entity_id=user.id,
+        details={"email": user.email, "previous_role": user.role.value},
+    )
     db.commit()
-    return {"message": "Administrator deleted successfully"}
-
+    return {"message": "Administrator access revoked and account disabled (historical records preserved).", "id": user.id}

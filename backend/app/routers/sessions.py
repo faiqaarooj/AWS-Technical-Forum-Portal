@@ -16,10 +16,18 @@ from app.database import get_db
 from app.models.learning_session import LearningSession
 from app.models.domain_membership import DomainMembership, MembershipStatus
 from app.models.user import User, UserRole, AccountStatus
-from app.middleware.auth import require_admin, get_current_user, security
+from app.middleware.auth import (
+    require_active,
+    require_admin,
+    get_current_user_flexible,
+    get_authorized_domain_ids,
+    require_domain_admin_access,
+)
+from app.services.audit_service import log_audit
 from app.services.file_service import save_upload, get_file_path, delete_file
-from app.services.auth_service import decode_access_token, verify_firebase_token
 from app.config import settings
+
+check_admin_domain_access = require_domain_admin_access
 
 router = APIRouter(prefix="/sessions", tags=["Learning Sessions"])
 
@@ -88,76 +96,6 @@ def normalize_resource_dict(r: Any, session: Optional[LearningSession] = None) -
     return res
 
 
-def check_admin_domain_access(user: User, domain_id: int, db: Session):
-    """Ensure Domain Admins only manage resources in their assigned domains."""
-    if user.role == UserRole.super_admin:
-        return True
-    if user.role == UserRole.admin:
-        has_domain = db.query(DomainMembership).filter(
-            DomainMembership.user_id == user.id,
-            DomainMembership.domain_id == domain_id,
-            DomainMembership.status == MembershipStatus.active,
-        ).first()
-        total_assigned = db.query(DomainMembership).filter(
-            DomainMembership.user_id == user.id,
-            DomainMembership.status == MembershipStatus.active,
-        ).count()
-        if total_assigned > 0 and not has_domain:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Domain Permission: You are only authorized to manage resources within your assigned domain.",
-            )
-        return True
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
-
-
-async def get_current_user_flexible(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    token: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-) -> User:
-    """Authenticate via Authorization header or ?token= query parameter (for direct browser file views/downloads)."""
-    auth_token = None
-    if credentials:
-        auth_token = credentials.credentials
-    elif token:
-        auth_token = token
-
-    if not auth_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication credentials required to access this resource",
-        )
-
-    user_email = None
-    if settings.firebase_enabled:
-        decoded = verify_firebase_token(auth_token)
-        if decoded:
-            user_email = decoded.get("email")
-
-    if not user_email:
-        payload = decode_access_token(auth_token)
-        if payload is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired session token",
-            )
-        user_email = payload.get("sub")
-
-    if not user_email:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
-        )
-
-    user = db.query(User).filter(User.email == user_email).first()
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-    if user.account_status != AccountStatus.active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is not active")
-    return user
-
-
 class SessionCreate(BaseModel):
     domain_id: int
     session_number: int  # 1, 2, ...
@@ -207,10 +145,10 @@ def list_learning_resources(
     status_filter: Optional[str] = Query(None, alias="status"),
     is_mandatory: Optional[bool] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
     """List all learning documents and links across sessions with domain isolation and publication status checks."""
-    query = db.query(LearningSession)
+    query = db.query(LearningSession).filter(LearningSession.is_archived == False)
     if phase_number is not None:
         query = query.filter(LearningSession.phase_number == phase_number)
     if session_id is not None:
@@ -237,8 +175,12 @@ def list_learning_resources(
             query = query.filter(LearningSession.domain_id.in_(enrolled_domain_ids))
         query = query.filter(LearningSession.is_published == True)
     else:
-        if domain_id:
+        auth_ids = get_authorized_domain_ids(current_user, db)
+        if domain_id is not None:
+            require_domain_admin_access(current_user, domain_id, db)
             query = query.filter(LearningSession.domain_id == domain_id)
+        elif auth_ids is not None:
+            query = query.filter(LearningSession.domain_id.in_(auth_ids)) if auth_ids else query.filter(LearningSession.id == -1)
 
     sessions = query.all()
     all_resources = []
@@ -265,13 +207,11 @@ def list_sessions(
     domain_id: Optional[int] = Query(None),
     phase_number: int = Query(1),
     week_number: int = Query(1),
+    include_archived: bool = Query(False),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_active),
 ):
-    """List Week 1 sessions with domain isolation:
-    - Students only see sessions for their enrolled domain and ONLY published resources.
-    - Admins see all sessions (or filtered by domain_id) with both published and draft resources.
-    """
+    """List learning sessions with strict role & domain isolation."""
     query = db.query(LearningSession).filter(
         LearningSession.phase_number == phase_number,
         LearningSession.week_number == week_number,
@@ -297,12 +237,16 @@ def list_sessions(
         else:
             query = query.filter(LearningSession.domain_id.in_(enrolled_domain_ids))
 
-        # Students only see published sessions
-        query = query.filter(LearningSession.is_published == True)
+        query = query.filter(LearningSession.is_published == True, LearningSession.is_archived == False)
     else:
-        # Admin or Super Admin
-        if domain_id:
+        if not include_archived:
+            query = query.filter(LearningSession.is_archived == False)
+        auth_ids = get_authorized_domain_ids(current_user, db)
+        if domain_id is not None:
+            require_domain_admin_access(current_user, domain_id, db)
             query = query.filter(LearningSession.domain_id == domain_id)
+        elif auth_ids is not None:
+            query = query.filter(LearningSession.domain_id.in_(auth_ids)) if auth_ids else query.filter(LearningSession.id == -1)
 
     sessions = query.order_by(LearningSession.session_number.asc()).all()
 
@@ -512,21 +456,25 @@ def delete_session(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Domain Admin deletes a session and associated physical files."""
+    """Domain Admin archives a session safely (preserving linked tasks and historical resources)."""
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
     check_admin_domain_access(admin_user, session_obj.domain_id, db)
 
-    # Delete physical resource files associated with this session
-    for r in (session_obj.resources or []):
-        if r.get("stored_path"):
-            delete_file(r["stored_path"])
-
-    db.delete(session_obj)
+    session_obj.is_archived = True
+    session_obj.is_published = False
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="ARCHIVE_SESSION",
+        entity_type="learning_session",
+        entity_id=session_obj.id,
+        details={"title": session_obj.title, "domain_id": session_obj.domain_id},
+    )
     db.commit()
-    return {"message": "Session deleted successfully"}
+    return {"message": "Session archived safely (historical resources and linked tasks preserved)."}
 
 
 # =========================================================================
@@ -876,11 +824,8 @@ async def get_session_resource_file(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resource is an external link, not a document file")
 
     # Authorize Access
-    if current_user.role == UserRole.super_admin:
-        pass
-    elif current_user.role == UserRole.admin:
-        # Check domain permission
-        check_admin_domain_access(current_user, session_obj.domain_id, db)
+    if current_user.is_admin:
+        require_domain_admin_access(current_user, session_obj.domain_id, db)
     elif current_user.role == UserRole.student:
         # Check active enrollment in this specific domain if session is domain-scoped
         if session_obj.domain_id is not None:
@@ -895,8 +840,8 @@ async def get_session_resource_file(
                     detail="Access Denied: You are not enrolled in this domain.",
                 )
 
-        # Check session publication
-        if not session_obj.is_published:
+        # Check session publication & non-archived
+        if not session_obj.is_published or session_obj.is_archived:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access Denied: This session is not currently published.",

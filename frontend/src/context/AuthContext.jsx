@@ -57,8 +57,12 @@ export const AuthProvider = ({ children }) => {
   };
 
   const isSuperAdmin = user?.role === 'super_admin';
-  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  const isMainAdmin = user?.role === 'main_admin';
+  const isDomainAdmin = user?.role === 'domain_admin';
+  const isGlobalAdmin = isSuperAdmin || isMainAdmin;
+  const isAdmin = isSuperAdmin || isMainAdmin || isDomainAdmin;
   const isStudent = user?.role === 'student';
+  const assignedDomains = user?.assigned_domains || [];
 
   return (
     <AuthContext.Provider
@@ -70,7 +74,11 @@ export const AuthProvider = ({ children }) => {
         logout,
         isAdmin,
         isSuperAdmin,
+        isMainAdmin,
+        isDomainAdmin,
+        isGlobalAdmin,
         isStudent,
+        assignedDomains,
         refreshUser: async () => {
           const res = await authAPI.getMe();
           setUser(res.data);

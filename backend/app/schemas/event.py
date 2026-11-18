@@ -13,6 +13,9 @@ class EventCreate(BaseModel):
     ends_at: Optional[datetime] = None
     venue_or_link: str
     registration_url: Optional[str] = None
+    audience: Optional[str] = "all"
+    domain_id: Optional[int] = None
+    is_published: Optional[bool] = True
 
 
 class EventUpdate(BaseModel):
@@ -23,6 +26,10 @@ class EventUpdate(BaseModel):
     ends_at: Optional[datetime] = None
     venue_or_link: Optional[str] = None
     registration_url: Optional[str] = None
+    audience: Optional[str] = None
+    domain_id: Optional[int] = None
+    is_published: Optional[bool] = None
+    is_archived: Optional[bool] = None
 
 
 class EventResponse(BaseModel):
@@ -34,6 +41,11 @@ class EventResponse(BaseModel):
     ends_at: Optional[datetime] = None
     venue_or_link: str
     registration_url: Optional[str] = None
+    audience: Optional[str] = "all"
+    domain_id: Optional[int] = None
+    created_by: Optional[int] = None
+    is_published: bool = True
+    is_archived: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}
