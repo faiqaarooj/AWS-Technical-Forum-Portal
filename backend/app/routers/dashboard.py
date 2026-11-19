@@ -478,6 +478,7 @@ def get_student_dashboard(
         # Resolve authorized, accessible linked document and full student submission summary
         related_resource = resolve_task_document(db, t)
         sub_summary = get_student_submission_summary(db, current_user.id, t.id)
+        has_req_doc = bool(t.requirement_doc_stored_path or t.requirement_doc_name)
 
         dom = t.domain
         challenge_card = {
@@ -493,13 +494,16 @@ def get_student_dashboard(
             "expected_outcome": t.expected_outcome,
             "checklist": personalized_checklist,
             "requirement_doc_name": t.requirement_doc_name,
+            "has_requirement_document": has_req_doc,
+            "requirement_doc_mime_type": t.requirement_doc_mime_type if has_req_doc else None,
+            "requirement_doc_size_bytes": t.requirement_doc_size_bytes if has_req_doc else None,
             "phase_number": t.phase_number,
             "week_number": t.week_number,
             "session_id": t.session_id,
             "submission_format": t.submission_format or "github_or_link",
             "related_resource_id": t.related_resource_id,
             "related_resource": related_resource,
-            "has_document": related_resource is not None,
+            "has_document": (related_resource is not None) or has_req_doc,
             "order_index": t.order_index,
             "domain_id": t.domain_id,
             "domain_name": dom.name if dom else "Technical Track",

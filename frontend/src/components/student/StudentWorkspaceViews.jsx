@@ -51,26 +51,7 @@ import {
   Star,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-
-const formatBytes = (bytes) => {
-  if (!bytes && bytes !== 0) return '';
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
-};
-
-const getExt = (filename, fileType) => {
-  if (filename && filename.includes('.')) return filename.split('.').pop().toLowerCase();
-  if (fileType) {
-    if (fileType.includes('pdf')) return 'pdf';
-    if (fileType.includes('word') || fileType.includes('docx')) return 'docx';
-    if (fileType.includes('presentation') || fileType.includes('pptx')) return 'pptx';
-    if (fileType.includes('text') || fileType.includes('plain')) return 'txt';
-  }
-  return 'file';
-};
+import { formatBytes, getExt } from '../../utils/studentFormatters';
 
 const getFileBadgeTone = (ext, isLink) => {
   if (isLink) return { label: 'LINK', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };

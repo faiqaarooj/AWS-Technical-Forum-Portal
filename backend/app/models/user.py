@@ -79,11 +79,21 @@ class User(Base):
 
     @property
     def display_name(self) -> str:
-        """Human-readable display name from profile or user record; never leaks email or ID."""
+        """Human-readable display name according to approved priority:
+        1. Valid, non-empty student_profiles.full_name (for students)
+        2. Valid, non-empty users.full_name
+        3. Role-based fallback for admins, or 'Profile Pending' for students.
+        Never fabricates a student's name from their email address.
+        """
+        if self.role == UserRole.student:
+            if self.student_profile and self.student_profile.full_name and self.student_profile.full_name.strip():
+                return self.student_profile.full_name.strip()
+            if self.full_name and self.full_name.strip():
+                return self.full_name.strip()
+            return "Profile Pending"
+
         if self.full_name and self.full_name.strip():
             return self.full_name.strip()
-        if self.student_profile and self.student_profile.full_name and self.student_profile.full_name.strip():
-            return self.student_profile.full_name.strip()
         if self.role == UserRole.super_admin:
             return "Super Admin"
         if self.role == UserRole.main_admin:

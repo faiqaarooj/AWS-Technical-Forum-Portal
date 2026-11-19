@@ -122,8 +122,10 @@ def invite_or_register_student(
             detail="A student with this Student/Registration ID already exists.",
         )
 
+    cleaned_name = req.full_name.strip() if req.full_name and req.full_name.strip() else None
     new_user = User(
         email=req.email,
+        full_name=cleaned_name,
         role=UserRole.student,
         account_status=AccountStatus.pending,
     )
@@ -132,7 +134,7 @@ def invite_or_register_student(
 
     profile = StudentProfile(
         user_id=new_user.id,
-        full_name=req.full_name,
+        full_name=cleaned_name,
         student_id=req.student_id,
         phone=req.phone,
         team_id=req.team_id,
@@ -415,15 +417,24 @@ def update_current_user_profile(
     db: Session = Depends(get_db),
 ):
     """Update personal details for currently authenticated user (student or administrator)."""
-    if req.full_name is not None and req.full_name.strip():
+    if req.full_name is not None:
         cleaned_name = req.full_name.strip()
+        if not cleaned_name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Name cannot be empty or whitespace only.",
+            )
         current_user.full_name = cleaned_name
         if current_user.student_profile:
             current_user.student_profile.full_name = cleaned_name
     if req.phone is not None and current_user.student_profile:
         current_user.student_profile.phone = req.phone.strip()
-    db.commit()
-    db.refresh(current_user)
+    try:
+        db.commit()
+        db.refresh(current_user)
+    except Exception:
+        db.rollback()
+        raise
     return {
         "message": "Profile updated successfully",
         "full_name": current_user.full_name,

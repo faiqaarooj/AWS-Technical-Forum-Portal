@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { submissionsAPI, sessionResourcesAPI } from '../../services/api';
+import { submissionsAPI, sessionResourcesAPI, tasksAPI } from '../../services/api';
 import Button from '../common/Button';
 import {
   FileText,
@@ -21,6 +21,7 @@ import {
   Star,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { formatBytes } from '../../utils/studentFormatters';
 
 export const getStudentTaskStatusMeta = (task) => {
   const decision = task?.submission?.review?.decision || task?.latest_review?.decision || null;
@@ -106,22 +107,46 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
     setPageNumber(1);
   }, [task?.id]);
 
-  if (!task || !task.related_resource) return null;
+  if (!task) return null;
 
+  const hasDirectDoc = Boolean(
+    task.has_requirement_document ||
+    task.requirement_doc_name ||
+    task.requirement_doc_stored_path
+  );
+  const hasSessionDoc = Boolean(task.related_resource);
+
+  if (!hasDirectDoc && !hasSessionDoc) return null;
+
+  const isDirect = !hasSessionDoc && hasDirectDoc;
   const resource = task.related_resource;
-  const sessionId = resource.session_id || task.session_id;
-  const isExternalLink = resource.type === 'link' && resource.url;
-  const filename = resource.filename || resource.original_name || resource.title || 'document';
+  const sessionId = resource ? (resource.session_id || task.session_id) : null;
+  const isExternalLink = !isDirect && resource?.type === 'link' && resource?.url;
+
+  const filename = isDirect
+    ? (task.requirement_doc_name || 'task-document')
+    : (resource?.filename || resource?.original_name || resource?.title || 'document');
+
   const ext = filename.includes('.') ? filename.split('.').pop().toLowerCase() : '';
-  const previewUrl = isExternalLink
-    ? resource.url
-    : sessionResourcesAPI.getFileUrl(sessionId, resource.id, false);
-  const allowDownload = !isExternalLink && resource.allow_download !== false;
+  const previewUrl = isDirect
+    ? tasksAPI.getDocumentUrl(task.id, false)
+    : (isExternalLink ? resource.url : sessionResourcesAPI.getFileUrl(sessionId, resource.id, false));
+
+  const allowDownload = isDirect || (!isExternalLink && resource?.allow_download !== false);
+
+  const fileSizeBytes = isDirect ? task.requirement_doc_size_bytes : resource?.size_bytes;
+  const formattedSize = fileSizeBytes ? formatBytes(fileSizeBytes) : null;
+
+  const isOfficeDoc = ['docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls'].includes(ext);
 
   const handleDownload = async () => {
     try {
       toast.loading('Downloading document...', { id: 'task-doc-dl' });
-      await sessionResourcesAPI.downloadFile(sessionId, resource.id, filename);
+      if (isDirect) {
+        await tasksAPI.downloadDocument(task.id, filename);
+      } else {
+        await sessionResourcesAPI.downloadFile(sessionId, resource.id, filename);
+      }
       toast.success('Download complete!', { id: 'task-doc-dl' });
     } catch {
       toast.error('Download failed or not permitted.', { id: 'task-doc-dl' });
@@ -134,21 +159,29 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-[var(--border-color)] bg-[var(--surface-subtle)]">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[var(--color-accent-light)] text-[var(--color-accent-text)] flex items-center justify-center shrink-0">
-              <FileText className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-[var(--color-accent-light)] text-[var(--color-accent-text)] flex flex-col items-center justify-center shrink-0 shadow-xs">
+              <FileText className="w-4 h-4" />
+              <span className="text-[8px] font-extrabold uppercase leading-none mt-0.5">
+                {ext ? ext.toUpperCase() : 'DOC'}
+              </span>
             </div>
             <div className="min-w-0">
               <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-accent-text)]">
-                Task Instructions Document
+                {isDirect ? 'Task Requirement Document' : 'Task Instructions Document'}
               </p>
               <h3 className="text-sm font-extrabold text-[var(--text-primary)] truncate">
-                {resource.title || filename}
+                {isDirect ? filename : (resource?.title || filename)}
+                {formattedSize && (
+                  <span className="font-normal text-[var(--text-muted)] ml-1.5 font-mono text-xs">
+                    ({formattedSize})
+                  </span>
+                )}
               </h3>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {!isExternalLink && ['pdf', 'png', 'jpg', 'jpeg', 'webp'].includes(ext) && (
+            {!isExternalLink && !isOfficeDoc && ['pdf', 'png', 'jpg', 'jpeg', 'webp'].includes(ext) && (
               <div className="flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--surface-card)] px-2 py-1">
                 <button
                   type="button"
@@ -215,7 +248,7 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
         {/* Viewer Body */}
         <div className="flex-1 overflow-auto bg-[var(--app-bg)] p-4 min-h-[420px] flex items-center justify-center">
           {isExternalLink ? (
-            <div className="text-center max-w-md space-y-3 p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--surface-card)]">
+            <div className="text-center max-w-md space-y-3 p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--surface-card)] shadow-xs">
               <FileText className="w-10 h-10 mx-auto text-[var(--color-accent-text)]" />
               <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
                 {resource.title}
@@ -233,17 +266,54 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
                 <span>Open Resource</span>
               </a>
             </div>
+          ) : isOfficeDoc ? (
+            /* Dedicated Office / Word DOCX Card */
+            <div className="text-center max-w-lg space-y-4 p-8 rounded-2xl border border-[var(--border-accent)] bg-[var(--surface-card)] shadow-lg">
+              <div className="w-16 h-16 rounded-2xl bg-[var(--color-accent-light)] border border-[var(--border-accent)] text-[var(--color-accent-text)] flex flex-col items-center justify-center mx-auto shadow-xs">
+                <FileText className="w-7 h-7" />
+                <span className="text-[10px] font-black uppercase tracking-wider mt-0.5">
+                  {ext.toUpperCase()}
+                </span>
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-base font-extrabold text-[var(--text-primary)] break-all">
+                  {filename}
+                </h4>
+                {formattedSize && (
+                  <p className="text-xs text-[var(--text-muted)] font-mono">
+                    Size: {formattedSize} &middot; {ext.toUpperCase()} Document
+                  </p>
+                )}
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed max-w-md mx-auto">
+                Microsoft Word (.docx) documents cannot be rendered inline inside web browsers. Download this file to review the full task instructions in Word, LibreOffice, or Google Docs.
+              </p>
+              <div className="flex items-center justify-center gap-3 pt-2">
+                <Button variant="primary" size="md" icon={Download} onClick={handleDownload}>
+                  Download Document
+                </Button>
+                <a
+                  href={previewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-xs font-bold text-[var(--text-primary)] transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open in Browser</span>
+                </a>
+              </div>
+            </div>
           ) : ['pdf', 'txt', 'md'].includes(ext) ? (
             <iframe
               src={ext === 'pdf' ? `${previewUrl}#page=${pageNumber}&zoom=${zoomLevel}` : previewUrl}
-              title={resource.title || filename}
+              title={isDirect ? filename : (resource?.title || filename)}
               className="w-full h-[66vh] rounded-xl border border-[var(--border-color)] bg-white"
             />
           ) : ['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'].includes(ext) ? (
             <div className="overflow-auto max-h-[66vh] w-full text-center">
               <img
                 src={previewUrl}
-                alt={resource.title || filename}
+                alt={isDirect ? filename : (resource?.title || filename)}
                 style={{ transform: `scale(${zoomLevel / 100})`, transformOrigin: 'top center' }}
                 className="max-h-[62vh] mx-auto object-contain rounded-lg transition-transform"
               />
@@ -305,6 +375,43 @@ export const TaskDetailsAndSubmitModal = ({
   const latestSubmission = history[0] || task.submission || null;
   const latestReview = latestSubmission?.review || task.latest_review || null;
   const checklist = Array.isArray(task.checklist) ? task.checklist : [];
+
+  const hasDirectDoc = Boolean(
+    task.has_requirement_document ||
+    task.requirement_doc_name ||
+    task.requirement_doc_stored_path
+  );
+  const hasSessionDoc = Boolean(task.has_document && task.related_resource);
+  const hasDocument = hasDirectDoc || hasSessionDoc;
+
+  const documentTitle = hasDirectDoc
+    ? (task.requirement_doc_name || 'Requirement Document')
+    : (task.related_resource?.title || task.related_resource?.filename || 'Instruction Document');
+
+  const docExt = documentTitle.includes('.')
+    ? documentTitle.split('.').pop().toUpperCase()
+    : 'DOC';
+
+  const docSizeBytes = hasDirectDoc
+    ? task.requirement_doc_size_bytes
+    : task.related_resource?.size_bytes;
+
+  const docFormattedSize = docSizeBytes ? formatBytes(docSizeBytes) : null;
+
+  const handleDownloadTaskDoc = async () => {
+    try {
+      toast.loading('Downloading requirement document...', { id: 'task-doc-dl-modal' });
+      if (hasDirectDoc) {
+        await tasksAPI.downloadDocument(task.id, documentTitle);
+      } else if (task.related_resource) {
+        const sessId = task.related_resource.session_id || task.session_id;
+        await sessionResourcesAPI.downloadFile(sessId, task.related_resource.id, documentTitle);
+      }
+      toast.success('Download complete!', { id: 'task-doc-dl-modal' });
+    } catch {
+      toast.error('Download failed or not permitted.', { id: 'task-doc-dl-modal' });
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -426,31 +533,50 @@ export const TaskDetailsAndSubmitModal = ({
                 </div>
               </div>
 
-              {/* Associated Document Banner — Shown ONLY when a real document exists */}
-              {task.has_document && task.related_resource && (
-                <div className="rounded-xl border border-[var(--border-accent)] bg-[var(--color-accent-light)]/50 p-4 flex items-center justify-between gap-3">
+              {/* Associated Document Banner — Shown when either a direct requirement doc or session resource exists */}
+              {hasDocument && (
+                <div className="rounded-xl border border-[var(--border-accent)] bg-[var(--color-accent-light)]/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-[var(--surface-card)] border border-[var(--border-accent)] text-[var(--color-accent-text)] flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-xl bg-[var(--surface-card)] border border-[var(--border-accent)] text-[var(--color-accent-text)] flex flex-col items-center justify-center shrink-0 shadow-xs">
                       <FileText className="w-4 h-4" />
+                      <span className="text-[8px] font-extrabold uppercase leading-none mt-0.5">
+                        {docExt}
+                      </span>
                     </div>
                     <div className="min-w-0">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-accent-text)] block">
-                        Associated Instruction Document
+                        {hasDirectDoc ? 'Task Requirement Document' : 'Associated Instruction Document'}
                       </span>
                       <span className="text-xs font-bold text-[var(--text-primary)] truncate block">
-                        {task.related_resource.title || task.related_resource.filename}
+                        {documentTitle}
+                        {docFormattedSize && (
+                          <span className="font-normal text-[var(--text-muted)] ml-1.5 font-mono text-[11px]">
+                            ({docFormattedSize})
+                          </span>
+                        )}
                       </span>
                     </div>
                   </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    icon={Eye}
-                    onClick={() => onOpenDocument && onOpenDocument(task)}
-                  >
-                    View Document
-                  </Button>
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      icon={Eye}
+                      onClick={() => onOpenDocument && onOpenDocument(task)}
+                    >
+                      Preview
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      icon={Download}
+                      onClick={handleDownloadTaskDoc}
+                    >
+                      Download
+                    </Button>
+                  </div>
                 </div>
               )}
 
@@ -594,18 +720,22 @@ export const TaskDetailsAndSubmitModal = ({
                 </div>
               )}
 
-              {task.has_document && task.related_resource && (
+              {hasDocument && (
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5">
-                  <span className="text-xs text-[var(--text-secondary)] truncate">
-                    Reference: <strong className="text-[var(--text-primary)]">{task.related_resource.title}</strong>
-                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-3.5 h-3.5 text-[var(--color-accent-text)] shrink-0" />
+                    <span className="text-xs text-[var(--text-secondary)] truncate">
+                      {hasDirectDoc ? 'Requirement' : 'Reference'}:{' '}
+                      <strong className="text-[var(--text-primary)]">{documentTitle}</strong>
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => onOpenDocument && onOpenDocument(task)}
-                    className="text-xs font-bold text-[var(--color-accent-text)] hover:underline shrink-0 inline-flex items-center gap-1"
+                    className="text-xs font-bold text-[var(--color-accent-text)] hover:underline shrink-0 inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5" />
-                    View Document
+                    Preview
                   </button>
                 </div>
               )}
@@ -688,7 +818,7 @@ export const TaskDetailsAndSubmitModal = ({
                 Close
               </Button>
               <div className="flex items-center gap-2">
-                {task.has_document && task.related_resource && (
+                {hasDocument && (
                   <Button
                     type="button"
                     variant="secondary"

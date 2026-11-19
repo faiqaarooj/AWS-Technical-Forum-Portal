@@ -205,6 +205,24 @@ def list_students(
     }
 
 
+def resolve_student_display_name(student_user: Optional[User], profile: Optional[StudentProfile] = None) -> str:
+    """Resolve student display name according to approved 3-step priority:
+    1. Valid, non-empty student_profiles.full_name
+    2. Valid, non-empty users.full_name
+    3. 'Profile Pending'
+    Never fabricates a student's name from their email address.
+    """
+    if profile and profile.full_name and profile.full_name.strip():
+        return profile.full_name.strip()
+    if student_user:
+        sp = getattr(student_user, "student_profile", None) or profile
+        if sp and sp.full_name and sp.full_name.strip():
+            return sp.full_name.strip()
+        if student_user.full_name and student_user.full_name.strip():
+            return student_user.full_name.strip()
+    return "Profile Pending"
+
+
 def _derive_student_progress_status(
     tasks_total: int,
     tasks_approved: int,
@@ -509,7 +527,7 @@ def list_student_progress(
     for uid, stu in student_users_map.items():
         sp = stu.student_profile
         team_id = sp.team_id if sp else None
-        full_name = sp.full_name if sp else (stu.full_name or stu.email.split("@")[0])
+        full_name = resolve_student_display_name(stu, sp)
         student_reg_id = sp.student_id if sp else "N/A"
         doms = student_domains_map.get(uid, [])
 
@@ -718,7 +736,7 @@ def get_student_progress_detail(
         "student": {
             "user_id": student_user.id,
             "profile_id": sp.id if sp else None,
-            "full_name": sp.full_name if sp else (student_user.full_name or student_user.email.split("@")[0]),
+            "full_name": resolve_student_display_name(student_user, sp),
             "email": student_user.email,
             "student_id": sp.student_id if sp else "N/A",
             "avatar_url": student_user.avatar_url,
@@ -789,9 +807,15 @@ def update_student(
     _ensure_admin_can_access_student(admin_user, sp.user_id, db)
 
     if update_data.full_name is not None:
-        sp.full_name = update_data.full_name
+        cleaned_name = update_data.full_name.strip()
+        if not cleaned_name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Student name cannot be empty or whitespace only.",
+            )
+        sp.full_name = cleaned_name
         if sp.user:
-            sp.user.full_name = update_data.full_name
+            sp.user.full_name = cleaned_name
     if update_data.phone is not None:
         sp.phone = update_data.phone
     if update_data.team_id is not None:
@@ -799,16 +823,20 @@ def update_student(
     if update_data.role_id is not None:
         sp.role_id = update_data.role_id
 
-    log_audit(
-        db,
-        actor_id=admin_user.id,
-        action="UPDATE_STUDENT_PROFILE",
-        entity_type="student_profile",
-        entity_id=sp.id,
-        details={"user_id": sp.user_id, "full_name": sp.full_name, "team_id": sp.team_id},
-    )
-    db.commit()
-    db.refresh(sp)
+    try:
+        log_audit(
+            db,
+            actor_id=admin_user.id,
+            action="UPDATE_STUDENT_PROFILE",
+            entity_type="student_profile",
+            entity_id=sp.id,
+            details={"user_id": sp.user_id, "full_name": sp.full_name, "team_id": sp.team_id},
+        )
+        db.commit()
+        db.refresh(sp)
+    except Exception:
+        db.rollback()
+        raise
     return {"message": "Student profile updated successfully", "id": sp.id}
 
 
@@ -980,8 +1008,10 @@ def confirm_bulk_import(
         if db.query(StudentProfile).filter(StudentProfile.student_id == student_id).first():
             continue
 
+        cleaned_name = full_name.strip() if full_name and full_name.strip() else None
         new_user = User(
             email=email,
+            full_name=cleaned_name,
             role=UserRole.student,
             account_status=AccountStatus.pending,
         )
@@ -990,7 +1020,7 @@ def confirm_bulk_import(
 
         profile = StudentProfile(
             user_id=new_user.id,
-            full_name=full_name,
+            full_name=cleaned_name,
             student_id=student_id,
             phone=phone,
             team_id=team_id,
@@ -1160,7 +1190,7 @@ def get_student_deletion_preview(
         "student": {
             "user_id": target.id,
             "profile_id": sp.id if sp else None,
-            "full_name": sp.full_name if sp else (target.full_name or target.email.split("@")[0]),
+            "full_name": resolve_student_display_name(target, sp),
             "email": target.email,
             "student_id": sp.student_id if sp else None,
             "account_status": target.account_status.value,

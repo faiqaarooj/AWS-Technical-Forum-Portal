@@ -919,7 +919,11 @@ export const TasksListPage = () => {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {tasks.map((task) => {
                 const statusMeta = getStudentTaskStatusMeta(task);
-                const hasDoc = Boolean(task.has_document && task.related_resource);
+                const hasDoc = Boolean(
+                  task.has_requirement_document ||
+                  task.requirement_doc_name ||
+                  (task.has_document && task.related_resource)
+                );
 
                 return (
                   <article

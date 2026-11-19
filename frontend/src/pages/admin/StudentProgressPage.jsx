@@ -228,11 +228,21 @@ export const StudentProgressPage = () => {
                           </span>
                         )}
                       </div>
-                      <h1 className="mt-1.5 font-['Manrope'] text-2xl sm:text-[28px] font-extrabold tracking-[-0.03em] text-[#172B24] truncate">
-                        {detail.student.full_name}
-                      </h1>
+                      {detail.student.full_name === 'Profile Pending' ? (
+                        <div className="flex items-center gap-2 mt-1.5">
+                          <span className="font-semibold text-sm text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                            Profile Pending
+                          </span>
+                        </div>
+                      ) : (
+                        <h1 className="mt-1.5 font-['Manrope'] text-2xl sm:text-[28px] font-extrabold tracking-[-0.03em] text-[#172B24] truncate">
+                          {detail.student.full_name}
+                        </h1>
+                      )}
                       <p className="text-xs text-[#52635A] mt-0.5 truncate">
-                        <span className="font-mono">{detail.student.student_id}</span> &middot;{' '}
+                        {detail.student.student_id && detail.student.student_id !== 'N/A' && (
+                          <span className="font-mono">{detail.student.student_id} &middot; </span>
+                        )}
                         {detail.student.email}
                       </p>
                     </div>
@@ -719,17 +729,25 @@ export const StudentProgressPage = () => {
                             <div className="flex items-center gap-3 min-w-[190px]">
                               <UserAvatar
                                 avatarUrl={row.avatar_url}
-                                name={row.full_name}
+                                name={row.full_name === 'Profile Pending' ? row.email : row.full_name}
                                 size="sm"
                                 shape="circle"
-                                tone="accent"
+                                tone={row.full_name === 'Profile Pending' ? 'subtle' : 'accent'}
                               />
                               <div className="min-w-0">
-                                <div className="font-bold text-sm text-[#172B24] truncate">
-                                  {row.full_name}
-                                </div>
-                                <div className="text-[11px] text-[#64756B] truncate">
-                                  {row.student_id} &middot; {row.email}
+                                {row.full_name === 'Profile Pending' ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-semibold text-xs text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                                      Profile Pending
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="font-bold text-sm text-[#172B24] truncate">
+                                    {row.full_name}
+                                  </div>
+                                )}
+                                <div className="text-[11px] text-[#64756B] truncate mt-0.5">
+                                  {row.student_id && row.student_id !== 'N/A' ? `${row.student_id} · ` : ''}{row.email}
                                 </div>
                               </div>
                             </div>

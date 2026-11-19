@@ -22,6 +22,7 @@ import {
   announcementsAPI,
   sessionResourcesAPI,
   curriculumAPI,
+  tasksAPI,
 } from '../../services/api';
 import { LoadingSpinner } from '../../components/common/StatCard';
 import UserAvatar from '../../components/common/UserAvatar';
@@ -59,14 +60,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-
-const formatBytes = (bytes) => {
-  if (!bytes || bytes === 0) return '';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
-};
+import { formatBytes } from '../../utils/studentFormatters';
 
 const getFileTypeBadge = (resource) => {
   if (resource.type === 'link') {
@@ -189,6 +183,30 @@ export const StudentDashboard = () => {
       );
     } catch {
       toast.error('Could not acknowledge achievement notification.');
+    }
+  };
+
+  const handleToggleTaskChecklist = async (taskId, itemId, currentCompleted) => {
+    try {
+      await tasksAPI.toggleChecklist(taskId, itemId, !currentCompleted);
+      // Optimistically update local dashboard state
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          challenges: (prev.challenges || []).map((t) => {
+            if (t.id === taskId) {
+              const updatedChecklist = (t.checklist || []).map((c) =>
+                c.id === itemId ? { ...c, is_completed: !currentCompleted } : c
+              );
+              return { ...t, checklist: updatedChecklist };
+            }
+            return t;
+          }),
+        };
+      });
+    } catch {
+      toast.error('Failed to update checklist item');
     }
   };
 
@@ -684,10 +702,7 @@ export const StudentDashboard = () => {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => {
-                        setSelectedChallengeId(item.id);
-                        setChallengeModalMode('details');
-                      }}
+                      onClick={() => navigate('/tasks')}
                       className="w-full py-4 px-2 -mx-2 rounded-xl flex items-center justify-between gap-4 text-left hover:bg-[var(--surface-hover)]/70 transition-colors cursor-pointer"
                     >
                       <div className="flex items-center gap-4 min-w-0">
