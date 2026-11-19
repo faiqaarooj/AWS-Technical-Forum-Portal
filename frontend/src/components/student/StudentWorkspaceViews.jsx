@@ -48,6 +48,7 @@ import {
   ArrowRight,
   Check,
   X,
+  Star,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -871,21 +872,26 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
   const [loading, setLoading] = useState(true);
   const [myBadges, setMyBadges] = useState([]);
   const [catalogBadges, setCatalogBadges] = useState([]);
+  const [myStarAwards, setMyStarAwards] = useState([]);
+  const [totalStars, setTotalStars] = useState(0);
 
   useEffect(() => {
     let mounted = true;
     const load = async () => {
       try {
         setLoading(true);
-        const [mineRes, catRes] = await Promise.all([
+        const [mineRes, catRes, starRes] = await Promise.all([
           badgesAPI.getMyBadges().catch(() => ({ data: { items: [] } })),
           badgesAPI.list({ domain_id: activeDomainId || undefined }).catch(() => ({ data: { items: [] } })),
+          curriculumAPI.getMyStarAwards({ domain_id: activeDomainId || undefined }).catch(() => ({ data: { items: [], total_stars: 0 } })),
         ]);
         if (!mounted) return;
         const mine = Array.isArray(mineRes.data) ? mineRes.data : mineRes.data?.items || dashboardBadges || [];
         const cat = Array.isArray(catRes.data) ? catRes.data : catRes.data?.items || [];
         setMyBadges(mine);
         setCatalogBadges(cat);
+        setMyStarAwards(starRes.data?.items || []);
+        setTotalStars(starRes.data?.total_stars || 0);
       } finally {
         if (mounted) setLoading(false);
       }
@@ -910,11 +916,60 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
         description="Track verified community badges awarded by Domain Leads and inspect criteria for upcoming milestone credentials."
       />
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <MetricCard label="Earned Badges" value={myBadges.length} note="Verified official awards" icon={Award} />
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCard label="Earned Badges" value={myBadges.length} note="Verified official credentials" icon={Award} />
+        <MetricCard label="Stars Earned" value={totalStars} note={`${myStarAwards.length} Phase/Week awards`} icon={Star} />
         <MetricCard label="Track Credentials" value={catalogBadges.length} note="Available in active domain" icon={Sparkles} />
         <MetricCard label="Registry Verification" value="Public" note="Shareable verification links" icon={ShieldCheck} />
       </div>
+
+      {/* Phase & Week Star Awards History (Strictly separate from Badges) */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-extrabold uppercase tracking-wider text-[var(--text-primary)] flex items-center gap-2">
+          <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+          Phase &amp; Week Star Awards ({myStarAwards.length})
+        </h2>
+
+        {myStarAwards.length === 0 ? (
+          <EmptyPanel
+            icon={Star}
+            title="No star awards yet"
+            text="Domain Leads manually evaluate and award 1–5 stars for outstanding work across Learning Journey Phases and Weeks."
+          />
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {myStarAwards.map((sa) => (
+              <article
+                key={sa.id}
+                className="rounded-2xl border border-amber-200/80 bg-[var(--surface-card)] p-5 flex flex-col justify-between gap-3"
+                style={{ boxShadow: 'var(--card-shadow)' }}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+                      {sa.domain_name || 'Domain'} · {sa.target_type}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 text-amber-600 font-extrabold text-xs">
+                      {Array.from({ length: sa.stars }).map((_, idx) => (
+                        <Star key={idx} className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                      ))}
+                      <span className="ml-1">{sa.stars}/5</span>
+                    </span>
+                  </div>
+                  <h3 className="text-sm font-extrabold text-[var(--text-primary)]">{sa.target_title}</h3>
+                  {sa.reason && (
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{sa.reason}</p>
+                  )}
+                </div>
+                <div className="pt-2.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] flex items-center justify-between">
+                  <span>{sa.awarded_by_name ? `Awarded by ${sa.awarded_by_name}` : 'Admin Award'}</span>
+                  <span>{sa.awarded_at ? new Date(sa.awarded_at).toLocaleDateString() : '—'}</span>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Earned Badges Section */}
       <section className="space-y-3">

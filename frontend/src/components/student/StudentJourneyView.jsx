@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { curriculumAPI } from '../../services/api';
 import { LoadingSpinner } from '../common/StatCard';
 import DashboardProgressGraphCard from './DashboardProgressGraphCard';
-import { Calendar, Check, Clock, Lock } from 'lucide-react';
+import { Calendar, Check, Clock, Lock, Star } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 // Strips redundant leading prefixes like "Phase 1: " or "Phase 1 — " from admin-authored titles
@@ -196,11 +196,27 @@ export const StudentJourneyView = ({ currentDomain, enrolledDomains = [], onSele
                   </div>
 
                   <div className="min-w-0">
-                    <span
-                      className={`inline-flex items-center px-3 py-0.5 rounded-full text-[11px] font-bold mb-1.5 ${summary.statusTone}`}
-                    >
-                      {summary.statusLabel}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                      <span
+                        className={`inline-flex items-center px-3 py-0.5 rounded-full text-[11px] font-bold ${summary.statusTone}`}
+                      >
+                        {summary.statusLabel}
+                      </span>
+                      {phase.earned_star_award ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                          <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                          Earned: {phase.earned_star_award.stars}★
+                        </span>
+                      ) : phase.star_award_config?.enabled ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--surface-subtle)] text-[var(--text-secondary)] border border-[var(--border-color)]"
+                          title={phase.star_award_config.criteria || 'Admin-evaluated star recognition'}
+                        >
+                          <Star className="w-3 h-3 text-amber-500" />
+                          Potential Award: up to {phase.star_award_config.scale || 5}★
+                        </span>
+                      ) : null}
+                    </div>
                     <h2 className="text-xl sm:text-[22px] font-extrabold tracking-tight text-[var(--text-primary)] leading-snug">
                       Phase {phase.phase_number} — {displayTitle}
                     </h2>
@@ -208,6 +224,26 @@ export const StudentJourneyView = ({ currentDomain, enrolledDomains = [], onSele
                       <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1 leading-relaxed">
                         {phase.description}
                       </p>
+                    )}
+                    {phase.earned_star_award && (
+                      <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs text-slate-800 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-0.5 font-extrabold text-amber-700">
+                            {Array.from({ length: phase.earned_star_award.stars }).map((_, i) => (
+                              <Star key={i} className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                            ))}
+                            <span className="ml-1">Phase Star Recognition ({phase.earned_star_award.stars}/5)</span>
+                          </span>
+                          {phase.earned_star_award.awarded_at && (
+                            <span className="text-[11px] text-slate-500">
+                              · {new Date(phase.earned_star_award.awarded_at).toLocaleDateString()}
+                            </span>
+                          )}
+                        </div>
+                        {phase.earned_star_award.reason && (
+                          <p className="text-xs text-slate-700">{phase.earned_star_award.reason}</p>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -276,6 +312,61 @@ export const StudentJourneyView = ({ currentDomain, enrolledDomains = [], onSele
                     </div>
                   </div>
                 </div>
+
+                {/* Week Star Recognition Strip (displays earned week stars & configured criteria separately from completion) */}
+                {(phase.weeks || []).some((w) => w.earned_star_award || w.star_award_config?.enabled) && (
+                  <div className="mt-5 pt-5 border-t border-[var(--border-subtle)] space-y-2.5">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-secondary)] block">
+                      Weekly Star Recognition
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {(phase.weeks || [])
+                        .filter((w) => w.earned_star_award || w.star_award_config?.enabled)
+                        .map((w) => (
+                          <div
+                            key={w.id}
+                            className={`rounded-xl border p-3.5 text-xs space-y-1 ${
+                              w.earned_star_award
+                                ? 'border-amber-200 bg-amber-50/70'
+                                : 'border-[var(--border-subtle)] bg-[var(--surface-subtle)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-extrabold text-[var(--text-primary)] truncate">
+                                Week {w.week_number}: {w.title}
+                              </span>
+                              {w.earned_star_award ? (
+                                <span className="inline-flex items-center gap-0.5 text-amber-700 font-extrabold shrink-0">
+                                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                                  {w.earned_star_award.stars}★
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-[var(--text-muted)] shrink-0">
+                                  Up to {w.star_award_config?.scale || 5}★
+                                </span>
+                              )}
+                            </div>
+                            {w.earned_star_award ? (
+                              <>
+                                {w.earned_star_award.reason && (
+                                  <p className="text-[11px] text-slate-700">{w.earned_star_award.reason}</p>
+                                )}
+                                <p className="text-[10px] text-slate-500">
+                                  Awarded {w.earned_star_award.awarded_at ? new Date(w.earned_star_award.awarded_at).toLocaleDateString() : ''}
+                                </p>
+                              </>
+                            ) : (
+                              w.star_award_config?.criteria && (
+                                <p className="text-[11px] text-[var(--text-secondary)]">
+                                  {w.star_award_config.criteria}
+                                </p>
+                              )
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
               </section>
             );
           })}

@@ -313,8 +313,10 @@ export const BadgesManagementPage = () => {
   const [isStudentPreviewOpen, setIsStudentPreviewOpen] = useState(false);
   const [studentPreviewTab, setStudentPreviewTab] = useState('earned');
 
-  // Archive Confirmation Modal
+  // Archive & Delete Confirmation Modals
   const [isArchiveConfirmOpen, setIsArchiveConfirmOpen] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [deletingBadge, setDeletingBadge] = useState(false);
 
   // Award Badge Modal state
   const [isAwardModalOpen, setIsAwardModalOpen] = useState(false);
@@ -619,6 +621,23 @@ export const BadgesManagementPage = () => {
       toast.error(err.response?.data?.detail || 'Failed to update badge status');
     } finally {
       setStatusUpdating(false);
+    }
+  };
+
+  const handleDeleteBadge = async () => {
+    if (!selectedBadge) return;
+    setDeletingBadge(true);
+    try {
+      await badgesAPI.delete(selectedBadge.id);
+      toast.success(`Badge "${selectedBadge.title}" deleted permanently.`);
+      setIsDeleteConfirmOpen(false);
+      setSelectedBadge(null);
+      setViewMode('list');
+      fetchBadges();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Cannot delete badge with existing student awards. Archive it instead.');
+    } finally {
+      setDeletingBadge(false);
     }
   };
 
@@ -1148,10 +1167,34 @@ export const BadgesManagementPage = () => {
                       variant="ghost"
                       size="sm"
                       icon={Archive}
-                      className="text-rose-700 hover:bg-rose-50"
+                      className="text-amber-800 hover:bg-amber-50"
                       onClick={() => setIsArchiveConfirmOpen(true)}
                     >
                       Archive
+                    </Button>
+                  )}
+
+                  {selectedBadge.can_delete ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={Trash2}
+                      className="text-rose-700 hover:bg-rose-50"
+                      onClick={() => setIsDeleteConfirmOpen(true)}
+                      title="Permanently delete this unused badge (0 awards)"
+                    >
+                      Delete
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={Trash2}
+                      disabled
+                      className="text-[#94A39B] cursor-not-allowed"
+                      title="Cannot permanently delete a badge with student awards. Archive it instead to preserve issued certificates."
+                    >
+                      Delete
                     </Button>
                   )}
                 </>
@@ -1614,6 +1657,47 @@ export const BadgesManagementPage = () => {
             </div>
           </div>
         </Modal>
+
+        {/* Delete Unused Badge Confirmation Modal (Frosted Glass Backdrop) */}
+        {isDeleteConfirmOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-white/30 backdrop-blur-md animate-in fade-in duration-150"
+            onClick={() => setIsDeleteConfirmOpen(false)}
+          >
+            <div
+              className="w-full max-w-md rounded-2xl border border-white/80 bg-white/90 backdrop-blur-xl p-6 shadow-[0_24px_64px_rgba(15,23,42,0.16)] ring-1 ring-slate-900/5 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-200/70">
+                <h3 className="text-base font-extrabold text-[#172B24]">Delete Badge Permanently?</h3>
+                <button
+                  type="button"
+                  onClick={() => setIsDeleteConfirmOpen(false)}
+                  className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200/80 text-[#64756B] hover:text-[#172B24] hover:bg-slate-100/70 transition-colors"
+                  aria-label="Close modal"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="text-xs text-[#52635A] leading-relaxed">
+                This will permanently remove <strong className="text-[#172B24]">{selectedBadge.title}</strong> and its uploaded artwork image. This badge currently has <strong className="text-[#172B24]">0 student awards</strong>, so no certificates or verification links will be affected.
+              </p>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button variant="secondary" onClick={() => setIsDeleteConfirmOpen(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  icon={Trash2}
+                  isLoading={deletingBadge}
+                  onClick={handleDeleteBadge}
+                >
+                  Delete Permanently
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Award & Revoke Modals shared below */}
         {renderAwardAndRevokeModals()}

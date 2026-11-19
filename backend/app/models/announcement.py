@@ -11,6 +11,8 @@ class Announcement(Base):
     id = Column(Integer, primary_key=True, index=True)
     title = Column(String(255), nullable=False)
     body = Column(Text, nullable=False)
+    link_url = Column(String(512), nullable=True)
+    link_text = Column(String(100), nullable=True)
     audience = Column(String(50), nullable=True, default="all")
     domain_id = Column(Integer, ForeignKey("domains.id", ondelete="SET NULL"), nullable=True, index=True)
     is_published = Column(Boolean, default=True, nullable=False)

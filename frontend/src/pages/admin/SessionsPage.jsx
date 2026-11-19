@@ -4,16 +4,19 @@ import { useAuth } from '../../context/AuthContext';
 import { useDomain } from '../../context/DomainContext';
 import TopBar from '../../components/layout/TopBar';
 import Button from '../../components/common/Button';
-import { LoadingSpinner } from '../../components/common/StatCard';
+import { LoadingSpinner, Modal } from '../../components/common/StatCard';
 import { AdminStatusPill, AdminEmptyState } from '../../components/admin/AdminUI';
 import {
   Plus,
   Pencil,
   Check,
   Archive,
+  RotateCcw,
   ArrowLeft,
   Calendar,
   Lock,
+  Trash2,
+  CheckSquare,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -62,8 +65,24 @@ export const SessionsPage = () => {
   const hasNoAssignedDomains = isDomainAdmin && authorizedDomains.length === 0;
 
   const [sessions, setSessions] = useState([]);
+  const [activeCount, setActiveCount] = useState(0);
+  const [archivedCount, setArchivedCount] = useState(0);
+  const [viewFilter, setViewFilter] = useState('active'); // 'active' | 'archived'
   const [loading, setLoading] = useState(true);
   const [togglingId, setTogglingId] = useState(null);
+  const [restoringId, setRestoringId] = useState(null);
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState(null);
+  const [deletingSession, setDeletingSession] = useState(false);
+  const [deleteErrorMessage, setDeleteErrorMessage] = useState(null);
+
+  // Bulk Selection & Deletion state
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedSessionIds, setSelectedSessionIds] = useState([]);
+  const [unlinkTasksOnDelete, setUnlinkTasksOnDelete] = useState(true);
+  const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkArchiving, setBulkArchiving] = useState(false);
+  const [bulkRestoring, setBulkRestoring] = useState(false);
 
   // Full-page structured Create / Edit Session view state
   const [formMode, setFormMode] = useState(null); // null | 'create' | 'edit'
@@ -91,27 +110,37 @@ export const SessionsPage = () => {
   const fetchSessions = useCallback(async () => {
     if (hasNoAssignedDomains) {
       setSessions([]);
+      setActiveCount(0);
+      setArchivedCount(0);
       setLoading(false);
       return;
     }
     if (!currentDomain && authorizedDomains.length === 0) {
       setSessions([]);
+      setActiveCount(0);
+      setArchivedCount(0);
       setLoading(false);
       return;
     }
     try {
       setLoading(true);
-      const params = currentDomain ? { domain_id: currentDomain.id } : {};
+      const params = {
+        ...(currentDomain ? { domain_id: currentDomain.id } : {}),
+        ...(viewFilter === 'archived' ? { archived_only: true } : {}),
+      };
       const res = await sessionsAPI.list(params);
       setSessions(res.data?.items || []);
+      setActiveCount(typeof res.data?.active_count === 'number' ? res.data.active_count : 0);
+      setArchivedCount(typeof res.data?.archived_count === 'number' ? res.data.archived_count : 0);
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to load sessions');
     } finally {
       setLoading(false);
     }
-  }, [currentDomain, authorizedDomains.length, hasNoAssignedDomains]);
+  }, [currentDomain, authorizedDomains.length, hasNoAssignedDomains, viewFilter]);
 
   useEffect(() => {
+    setSelectedSessionIds([]);
     fetchSessions();
   }, [fetchSessions]);
 
@@ -124,7 +153,7 @@ export const SessionsPage = () => {
     }
     curriculumAPI
       .listPhases({ domain_id: did, include_unpublished: true })
-      .then((res) => setPhases(res.data || []))
+      .then((res) => setPhases(Array.isArray(res.data) ? res.data : res.data?.items || []))
       .catch(() => setPhases([]));
   }, [formMode, form.domain_id]);
 
@@ -138,7 +167,7 @@ export const SessionsPage = () => {
     }
     curriculumAPI
       .listWeeks({ domain_id: did, phase_number: pnum })
-      .then((res) => setWeeks(res.data || []))
+      .then((res) => setWeeks(Array.isArray(res.data) ? res.data : res.data?.items || []))
       .catch(() => setWeeks([]));
   }, [formMode, form.domain_id, form.phase_number]);
 
@@ -269,15 +298,168 @@ export const SessionsPage = () => {
   };
 
   const handleArchive = async (sess) => {
-    if (!window.confirm(`Archive "${formatSessionTitle(sess)}"? Attached historical resources and tasks will be preserved.`)) {
+    const resCount = typeof sess.resources_count === 'number' ? sess.resources_count : (sess.resources || []).length;
+    const resNote = resCount > 0 ? ` Its ${resCount} attached resource(s) and linked tasks will be hidden from students until restored.` : ' Attached historical resources and tasks will be preserved.';
+    if (!window.confirm(`Archive "${formatSessionTitle(sess)}"?${resNote}`)) {
       return;
     }
     try {
       await sessionsAPI.delete(sess.id);
-      toast.success('Session archived safely.');
+      toast.success('Session archived safely. You can restore it anytime from Archived.');
       await fetchSessions();
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to archive session.');
+    }
+  };
+
+  const handleRestore = async (sess, publish = false) => {
+    const modeText = publish
+      ? 'restore and publish (immediately visible to enrolled students)'
+      : 'restore as a Draft (review before publishing to students)';
+    if (!window.confirm(`Are you sure you want to ${modeText} "${formatSessionTitle(sess)}"?`)) {
+      return;
+    }
+    try {
+      setRestoringId(sess.id);
+      const res = await sessionsAPI.restore(sess.id, { publish });
+      toast.success(res.data?.message || (publish ? 'Session restored and published.' : 'Session restored as draft.'));
+      await fetchSessions();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to restore session.');
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  const toggleSelectionMode = () => {
+    if (selectionMode) {
+      setSelectionMode(false);
+      setSelectedSessionIds([]);
+    } else {
+      setSelectionMode(true);
+    }
+  };
+
+  const toggleSelectSession = (id) => {
+    setSelectedSessionIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedSessionIds.length === sessions.length && sessions.length > 0) {
+      setSelectedSessionIds([]);
+    } else {
+      setSelectedSessionIds(sessions.map((s) => s.id));
+    }
+  };
+
+  const handleBulkArchive = async () => {
+    if (selectedSessionIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Archive ${selectedSessionIds.length} selected session(s)? Attached resources and linked tasks will be safely preserved.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setBulkArchiving(true);
+      const results = await Promise.allSettled(
+        selectedSessionIds.map((id) => sessionsAPI.delete(id, false))
+      );
+      const succeeded = results.filter((r) => r.status === 'fulfilled').length;
+      const failed = results.length - succeeded;
+      if (succeeded > 0 && failed === 0) {
+        toast.success(`Archived ${succeeded} session(s) safely.`);
+      } else if (succeeded > 0) {
+        toast.success(`Archived ${succeeded} session(s). ${failed} failed.`);
+      } else {
+        toast.error('Failed to archive selected sessions.');
+      }
+      setSelectedSessionIds([]);
+      await fetchSessions();
+    } catch {
+      toast.error('Error during bulk archive.');
+    } finally {
+      setBulkArchiving(false);
+    }
+  };
+
+  const handleBulkRestore = async () => {
+    if (selectedSessionIds.length === 0) return;
+    if (!window.confirm(`Restore ${selectedSessionIds.length} selected session(s) as Drafts?`)) {
+      return;
+    }
+
+    try {
+      setBulkRestoring(true);
+      const results = await Promise.allSettled(
+        selectedSessionIds.map((id) => sessionsAPI.restore(id, { publish: false }))
+      );
+      const succeeded = results.filter((r) => r.status === 'fulfilled').length;
+      const failed = results.length - succeeded;
+      if (succeeded > 0 && failed === 0) {
+        toast.success(`Restored ${succeeded} session(s) as Draft.`);
+      } else if (succeeded > 0) {
+        toast.success(`Restored ${succeeded} session(s). ${failed} failed.`);
+      } else {
+        toast.error('Failed to restore selected sessions.');
+      }
+      setSelectedSessionIds([]);
+      await fetchSessions();
+    } catch {
+      toast.error('Error during bulk restore.');
+    } finally {
+      setBulkRestoring(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedSessionIds.length === 0) return;
+    try {
+      setBulkDeleting(true);
+      const results = await Promise.allSettled(
+        selectedSessionIds.map((id) => sessionsAPI.delete(id, true, unlinkTasksOnDelete))
+      );
+      const succeeded = results.filter((r) => r.status === 'fulfilled').length;
+      const failed = results.length - succeeded;
+
+      if (succeeded > 0 && failed === 0) {
+        toast.success(`Permanently deleted ${succeeded} session(s).`);
+      } else if (succeeded > 0) {
+        toast.success(`Deleted ${succeeded} session(s). ${failed} could not be deleted.`);
+      } else {
+        const firstError = results.find((r) => r.status === 'rejected')?.reason?.response?.data
+          ?.detail;
+        toast.error(firstError || 'Failed to delete selected sessions.');
+      }
+      setShowBulkDeleteModal(false);
+      setSelectedSessionIds([]);
+      await fetchSessions();
+    } catch {
+      toast.error('Error during bulk delete.');
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handlePermanentDeleteSession = async (forceUnlink = unlinkTasksOnDelete) => {
+    if (!confirmDeleteSession) return;
+    try {
+      setDeletingSession(true);
+      setDeleteErrorMessage(null);
+      await sessionsAPI.delete(confirmDeleteSession.id, true, forceUnlink);
+      toast.success('Session permanently deleted.');
+      setConfirmDeleteSession(null);
+      await fetchSessions();
+    } catch (err) {
+      const detail = err.response?.data?.detail || 'Failed to permanently delete session.';
+      setDeleteErrorMessage(detail);
+      toast.error(detail);
+    } finally {
+      setDeletingSession(false);
     }
   };
 
@@ -617,11 +799,112 @@ export const SessionsPage = () => {
           </div>
 
           {!hasNoAssignedDomains && (
-            <Button variant="primary" size="sm" icon={Plus} onClick={openCreateForm}>
-              Add Session
-            </Button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex rounded-xl border border-[#E5EBE7] bg-white p-1 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => setViewFilter('active')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                    viewFilter === 'active'
+                      ? 'bg-[#2F8052] text-white'
+                      : 'text-[#52635A] hover:text-[#172B24]'
+                  }`}
+                >
+                  Active ({activeCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewFilter('archived')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                    viewFilter === 'archived'
+                      ? 'bg-[#2F8052] text-white'
+                      : 'text-[#52635A] hover:text-[#172B24]'
+                  }`}
+                >
+                  Archived ({archivedCount})
+                </button>
+              </div>
+              {sessions.length > 0 && (
+                <Button
+                  variant={selectionMode ? 'primary' : 'secondary'}
+                  size="sm"
+                  icon={CheckSquare}
+                  onClick={toggleSelectionMode}
+                >
+                  {selectionMode ? 'Done Selecting' : 'Select'}
+                </Button>
+              )}
+              <Button variant="primary" size="sm" icon={Plus} onClick={openCreateForm}>
+                Add Session
+              </Button>
+            </div>
           )}
         </div>
+
+        {/* On-Demand Bulk Selection Bar */}
+        {!hasNoAssignedDomains && selectionMode && sessions.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#F7FAF8] border border-[#C6E2D1]">
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#172B24] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedSessionIds.length === sessions.length && sessions.length > 0}
+                  onChange={toggleSelectAll}
+                  className="w-4 h-4 rounded border-[#C8D6CD] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
+                />
+                <span>Select All ({sessions.length})</span>
+              </label>
+              <span className="text-xs font-bold text-[#276B45] bg-[#E2F2E8] px-2.5 py-0.5 rounded-full">
+                {selectedSessionIds.length} selected
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {viewFilter === 'active' ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={Archive}
+                  disabled={selectedSessionIds.length === 0}
+                  isLoading={bulkArchiving}
+                  onClick={handleBulkArchive}
+                >
+                  Archive Selected
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={RotateCcw}
+                  disabled={selectedSessionIds.length === 0}
+                  isLoading={bulkRestoring}
+                  onClick={handleBulkRestore}
+                >
+                  Restore Selected
+                </Button>
+              )}
+              <Button
+                variant="danger"
+                size="sm"
+                icon={Trash2}
+                disabled={selectedSessionIds.length === 0}
+                onClick={() => setShowBulkDeleteModal(true)}
+              >
+                Delete Selected
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSelectionMode(false);
+                  setSelectedSessionIds([]);
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
 
         {hasNoAssignedDomains ? (
           <AdminEmptyState
@@ -635,17 +918,43 @@ export const SessionsPage = () => {
           </div>
         ) : sessions.length === 0 ? (
           <AdminEmptyState
-            icon={Calendar}
-            title="No sessions scheduled yet"
+            icon={viewFilter === 'archived' ? Archive : Calendar}
+            title={
+              viewFilter === 'archived'
+                ? 'No archived sessions'
+                : 'No active sessions'
+            }
             description={
-              currentDomain
+              viewFilter === 'archived'
+                ? 'Archived sessions will appear here and can be safely restored without losing their resources.'
+                : archivedCount > 0
+                ? `There are currently ${archivedCount} archived session(s) in this scope. You can inspect and restore them from Archived, or create a new session.`
+                : currentDomain
                 ? `Create your first session for ${currentDomain.name} and connect it to a parent phase.`
                 : 'Create your first learning session to populate this workspace.'
             }
             action={
-              <Button variant="primary" size="sm" icon={Plus} onClick={openCreateForm}>
-                Add Session
-              </Button>
+              viewFilter === 'archived' ? (
+                <Button variant="secondary" size="sm" onClick={() => setViewFilter('active')}>
+                  Back to Active Sessions
+                </Button>
+              ) : (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {archivedCount > 0 && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={Archive}
+                      onClick={() => setViewFilter('archived')}
+                    >
+                      View Archived ({archivedCount})
+                    </Button>
+                  )}
+                  <Button variant="primary" size="sm" icon={Plus} onClick={openCreateForm}>
+                    Add Session
+                  </Button>
+                </div>
+              )
             }
           />
         ) : (
@@ -654,7 +963,18 @@ export const SessionsPage = () => {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[#EDF1EE] text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#7A8B82]">
-                    <th className="py-4 pl-6 pr-4">Session</th>
+                    {selectionMode && (
+                      <th className="py-4 pl-6 pr-2 w-10">
+                        <input
+                          type="checkbox"
+                          checked={selectedSessionIds.length === sessions.length && sessions.length > 0}
+                          onChange={toggleSelectAll}
+                          aria-label="Select all sessions"
+                          className="w-4 h-4 rounded border-[#C8D6CD] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
+                        />
+                      </th>
+                    )}
+                    <th className={`py-4 ${selectionMode ? 'px-3' : 'pl-6 pr-4'}`}>Session</th>
                     <th className="py-4 px-4">Parent Phase</th>
                     <th className="py-4 px-4">Duration</th>
                     <th className="py-4 px-4">Resources</th>
@@ -678,9 +998,22 @@ export const SessionsPage = () => {
                     return (
                       <tr
                         key={sess.id}
-                        className="hover:bg-[#F7FAF8]/70 transition-colors"
+                        className={`hover:bg-[#F7FAF8]/70 transition-colors ${
+                          selectionMode && selectedSessionIds.includes(sess.id) ? 'bg-[#E2F2E8]/35' : ''
+                        }`}
                       >
-                        <td className="py-4 pl-6 pr-4 max-w-md">
+                        {selectionMode && (
+                          <td className="py-4 pl-6 pr-2 align-middle">
+                            <input
+                              type="checkbox"
+                              checked={selectedSessionIds.includes(sess.id)}
+                              onChange={() => toggleSelectSession(sess.id)}
+                              aria-label={`Select ${formatSessionTitle(sess)}`}
+                              className="w-4 h-4 rounded border-[#C8D6CD] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
+                            />
+                          </td>
+                        )}
+                        <td className={`py-4 ${selectionMode ? 'px-3' : 'pl-6 pr-4'} max-w-md`}>
                           <div className="flex items-center gap-2">
                             <p className="font-bold text-[#172B24] truncate">
                               {formatSessionTitle(sess)}
@@ -717,7 +1050,7 @@ export const SessionsPage = () => {
 
                         <td className="py-4 px-4 whitespace-nowrap">
                           <AdminStatusPill>
-                            {sess.is_published ? 'published' : 'draft'}
+                            {sess.is_archived ? 'archived' : sess.is_published ? 'published' : 'draft'}
                           </AdminStatusPill>
                         </td>
 
@@ -727,40 +1060,86 @@ export const SessionsPage = () => {
 
                         <td className="py-4 pl-4 pr-6 whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEditForm(sess)}
-                              title="Edit session"
-                              aria-label="Edit session"
-                              className="grid h-8 w-8 place-items-center rounded-lg border border-[#E5EBE7] bg-white text-[#52635A] hover:border-[#BFD9C8] hover:text-[#172B24] transition-colors"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
+                            {sess.is_archived ? (
+                              <>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  icon={RotateCcw}
+                                  isLoading={restoringId === sess.id}
+                                  onClick={() => handleRestore(sess, false)}
+                                  title="Restore as Draft (preserves all resources)"
+                                >
+                                  Restore as Draft
+                                </Button>
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  icon={Check}
+                                  isLoading={restoringId === sess.id}
+                                  onClick={() => handleRestore(sess, true)}
+                                  title="Restore and publish to students immediately"
+                                >
+                                  Restore &amp; Publish
+                                </Button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSession(sess)}
+                                  title="Permanently delete session"
+                                  aria-label="Permanently delete session"
+                                  className="grid h-8 w-8 place-items-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 hover:border-rose-300 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditForm(sess)}
+                                  title="Edit session"
+                                  aria-label="Edit session"
+                                  className="grid h-8 w-8 place-items-center rounded-lg border border-[#E5EBE7] bg-white text-[#52635A] hover:border-[#BFD9C8] hover:text-[#172B24] transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
 
-                            <button
-                              type="button"
-                              disabled={togglingId === sess.id}
-                              onClick={() => handleTogglePublish(sess)}
-                              title={sess.is_published ? 'Move to draft' : 'Publish session'}
-                              aria-label={sess.is_published ? 'Move to draft' : 'Publish session'}
-                              className={`grid h-8 w-8 place-items-center rounded-lg border transition-colors ${
-                                sess.is_published
-                                  ? 'border-[#C6E2D1] bg-[#E2F2E8]/60 text-[#276B45] hover:bg-[#E2F2E8]'
-                                  : 'border-[#E5EBE7] bg-white text-[#52635A] hover:border-[#BFD9C8] hover:text-[#276B45]'
-                              }`}
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
+                                <button
+                                  type="button"
+                                  disabled={togglingId === sess.id}
+                                  onClick={() => handleTogglePublish(sess)}
+                                  title={sess.is_published ? 'Move to draft' : 'Publish session'}
+                                  aria-label={sess.is_published ? 'Move to draft' : 'Publish session'}
+                                  className={`grid h-8 w-8 place-items-center rounded-lg border transition-colors ${
+                                    sess.is_published
+                                      ? 'border-[#C6E2D1] bg-[#E2F2E8]/60 text-[#276B45] hover:bg-[#E2F2E8]'
+                                      : 'border-[#E5EBE7] bg-white text-[#52635A] hover:border-[#BFD9C8] hover:text-[#276B45]'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
 
-                            <button
-                              type="button"
-                              onClick={() => handleArchive(sess)}
-                              title="Archive session"
-                              aria-label="Archive session"
-                              className="grid h-8 w-8 place-items-center rounded-lg border border-[#E5EBE7] bg-white text-[#52635A] hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 transition-colors"
-                            >
-                              <Archive className="w-3.5 h-3.5" />
-                            </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleArchive(sess)}
+                                  title="Archive session"
+                                  aria-label="Archive session"
+                                  className="grid h-8 w-8 place-items-center rounded-lg border border-[#E5EBE7] bg-white text-[#52635A] hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 transition-colors"
+                                >
+                                  <Archive className="w-3.5 h-3.5" />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSession(sess)}
+                                  title="Permanently delete session"
+                                  aria-label="Permanently delete session"
+                                  className="grid h-8 w-8 place-items-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 hover:border-rose-300 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -772,6 +1151,122 @@ export const SessionsPage = () => {
           </div>
         )}
       </div>
+
+      {/* Permanent Delete Session Modal (Frosted Glass) */}
+      <Modal
+        isOpen={Boolean(confirmDeleteSession)}
+        onClose={() => {
+          setConfirmDeleteSession(null);
+          setDeleteErrorMessage(null);
+        }}
+        title="Permanently Delete Session?"
+        maxWidth="max-w-md"
+      >
+        {confirmDeleteSession && (
+          <div className="space-y-4">
+            <p className="text-xs leading-5 text-[#52635A]">
+              Permanently delete <strong className="text-[#172B24]">{formatSessionTitle(confirmDeleteSession)}</strong> and any unreferenced files attached to it? This action cannot be undone.
+            </p>
+
+            <label className="flex items-start gap-2.5 rounded-xl border border-[#E5EBE7] bg-[#F7FAF8] p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={unlinkTasksOnDelete}
+                onChange={(e) => setUnlinkTasksOnDelete(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-[#C8D6CD] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
+              />
+              <span className="text-xs text-[#3E5047] leading-tight">
+                <strong className="block text-[#172B24] font-semibold">Automatically unlink active tasks</strong>
+                Unassign tasks linked to this session so deletion is not blocked. Tasks, rubrics, and student submissions remain completely safe.
+              </span>
+            </label>
+
+            {deleteErrorMessage && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50/80 p-3 text-xs text-rose-800 space-y-2">
+                <p className="font-semibold">⚠️ Deletion blocked</p>
+                <p className="text-[11px] leading-4 text-rose-700">{deleteErrorMessage}</p>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  className="w-full mt-1"
+                  isLoading={deletingSession}
+                  onClick={() => handlePermanentDeleteSession(true)}
+                >
+                  Unlink Tasks &amp; Force Delete
+                </Button>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setConfirmDeleteSession(null);
+                  setDeleteErrorMessage(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                icon={Trash2}
+                isLoading={deletingSession}
+                onClick={() => handlePermanentDeleteSession(unlinkTasksOnDelete)}
+              >
+                Delete Permanently
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Bulk Delete Sessions Modal (Frosted Glass) */}
+      <Modal
+        isOpen={showBulkDeleteModal}
+        onClose={() => setShowBulkDeleteModal(false)}
+        title={`Permanently Delete ${selectedSessionIds.length} Session(s)?`}
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-xs leading-5 text-[#52635A]">
+            You are about to permanently delete <strong className="text-[#172B24]">{selectedSessionIds.length} session(s)</strong> and any attached files not shared elsewhere. This action cannot be undone.
+          </p>
+
+          <label className="flex items-start gap-2.5 rounded-xl border border-[#E5EBE7] bg-[#F7FAF8] p-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={unlinkTasksOnDelete}
+              onChange={(e) => setUnlinkTasksOnDelete(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-[#C8D6CD] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
+            />
+            <span className="text-xs text-[#3E5047] leading-tight">
+              <strong className="block text-[#172B24] font-semibold">Automatically unlink active tasks</strong>
+              Unassign tasks from these sessions so deletion is not blocked. Tasks and student work are safely preserved.
+            </span>
+          </label>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowBulkDeleteModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              icon={Trash2}
+              isLoading={bulkDeleting}
+              onClick={handleBulkDelete}
+            >
+              Delete {selectedSessionIds.length} Session(s)
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

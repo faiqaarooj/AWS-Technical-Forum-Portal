@@ -25,6 +25,8 @@ import LearningJourneyPage from './pages/admin/LearningJourneyPage';
 import ResourcesPage from './pages/admin/ResourcesPage';
 import ProjectsOverviewPage from './pages/admin/ProjectsOverviewPage';
 import AuditLogsPage from './pages/admin/AuditLogsPage';
+import StudentProgressPage from './pages/admin/StudentProgressPage';
+import PermanentStudentDeletionPage from './pages/admin/PermanentStudentDeletionPage';
 import VerifyBadgePage from './pages/badges/VerifyBadgePage';
 
 function App() {
@@ -95,6 +97,22 @@ function App() {
               }
             />
             <Route
+              path="/student-progress"
+              element={
+                <AdminRoute>
+                  <StudentProgressPage />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/student-progress/:userId"
+              element={
+                <AdminRoute>
+                  <StudentProgressPage />
+                </AdminRoute>
+              }
+            />
+            <Route
               path="/sessions"
               element={
                 <AdminRoute>
@@ -149,6 +167,14 @@ function App() {
               element={
                 <SuperAdminRoute>
                   <AuditLogsPage />
+                </SuperAdminRoute>
+              }
+            />
+            <Route
+              path="/admin/student-deletion"
+              element={
+                <SuperAdminRoute>
+                  <PermanentStudentDeletionPage />
                 </SuperAdminRoute>
               }
             />

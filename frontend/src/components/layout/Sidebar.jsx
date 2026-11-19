@@ -25,7 +25,9 @@ import {
   FolderKanban,
   ClipboardList,
   AlertTriangle,
+  TrendingUp,
   User as UserIcon,
+  UserX,
   Settings as SettingsIcon,
 } from 'lucide-react';
 import logoImg from '../../assets/logo.png';
@@ -89,6 +91,7 @@ export const Sidebar = ({ onCloseMobile }) => {
   const adminCommunityNav = [
     { name: 'Submissions', path: '/submissions', icon: FileText },
     { name: 'Students', path: '/students', icon: Users },
+    { name: 'Student Progress', path: '/student-progress', icon: TrendingUp },
     { name: 'Badges', path: '/badges', icon: Award },
     { name: 'Teams', path: '/teams', icon: Layers },
     { name: 'Announcements', path: '/announcements', icon: Megaphone },
@@ -101,6 +104,7 @@ export const Sidebar = ({ onCloseMobile }) => {
       ? [
           { name: 'Admin Team & Roles', path: '/admins', icon: Shield },
           { name: 'Audit Logs', path: '/audit-logs', icon: ClipboardList },
+          { name: 'Student Deletion', path: '/admin/student-deletion', icon: UserX },
         ]
       : []),
   ];

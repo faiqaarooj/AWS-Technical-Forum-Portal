@@ -64,6 +64,8 @@ def list_announcements(
             "id": a.id,
             "title": a.title,
             "body": a.body,
+            "link_url": a.link_url,
+            "link_text": a.link_text,
             "audience": a.audience,
             "domain_id": a.domain_id,
             "domain_name": a.domain.name if a.domain else None,
@@ -105,6 +107,8 @@ def create_announcement(
     ann = Announcement(
         title=data.title,
         body=data.body,
+        link_url=(data.link_url or "").strip() or None,
+        link_text=(data.link_text or "").strip() or None,
         audience=audience,
         domain_id=target_domain_id,
         is_published=True if data.is_published is None else data.is_published,

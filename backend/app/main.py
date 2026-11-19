@@ -76,6 +76,10 @@ def _ensure_phase1_schema_and_roles():
             cols = {c["name"] for c in inspector.get_columns("announcements")}
             if "domain_id" not in cols:
                 conn.execute(text("ALTER TABLE announcements ADD COLUMN domain_id INTEGER"))
+            if "link_url" not in cols:
+                conn.execute(text("ALTER TABLE announcements ADD COLUMN link_url VARCHAR(512)"))
+            if "link_text" not in cols:
+                conn.execute(text("ALTER TABLE announcements ADD COLUMN link_text VARCHAR(100)"))
             if "is_published" not in cols:
                 conn.execute(text("ALTER TABLE announcements ADD COLUMN is_published BOOLEAN NOT NULL DEFAULT 1"))
             if "is_archived" not in cols:
@@ -334,6 +338,40 @@ def _ensure_badge_management_schema():
             conn.execute(text("UPDATE badges SET updated_at = created_at WHERE updated_at IS NULL"))
 
 
+def _ensure_task_document_columns():
+    """Idempotent additive migration for persisted task requirement document metadata."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if "tasks" not in tables:
+        return
+
+    cols = {c["name"] for c in inspector.get_columns("tasks")}
+    with engine.begin() as conn:
+        if "requirement_doc_stored_path" not in cols:
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN requirement_doc_stored_path VARCHAR(500)"))
+        if "requirement_doc_mime_type" not in cols:
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN requirement_doc_mime_type VARCHAR(100)"))
+        if "requirement_doc_size_bytes" not in cols:
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN requirement_doc_size_bytes INTEGER"))
+
+
+def _ensure_star_award_schema():
+    """Idempotent additive migration for Phase/Week potential star-award configuration columns."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    with engine.begin() as conn:
+        for tbl in ("curriculum_phases", "curriculum_weeks"):
+            if tbl not in tables:
+                continue
+            cols = {c["name"] for c in inspector.get_columns(tbl)}
+            if "star_award_enabled" not in cols:
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN star_award_enabled BOOLEAN NOT NULL DEFAULT 0"))
+            if "star_award_scale" not in cols:
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN star_award_scale INTEGER DEFAULT 5"))
+            if "star_award_criteria" not in cols:
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN star_award_criteria TEXT"))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: ensure tables exist and Firebase is initialized
@@ -342,6 +380,8 @@ async def lifespan(app: FastAPI):
     _ensure_phase1_schema_and_roles()
     _ensure_phase3_resource_schema()
     _ensure_badge_management_schema()
+    _ensure_task_document_columns()
+    _ensure_star_award_schema()
     init_firebase()
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     yield

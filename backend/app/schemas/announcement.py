@@ -9,6 +9,8 @@ class AnnouncementCreate(BaseModel):
     """Create an announcement."""
     title: str
     body: str
+    link_url: Optional[str] = None
+    link_text: Optional[str] = None
     audience: Optional[str] = "all"
     domain_id: Optional[int] = None
     is_published: Optional[bool] = True
@@ -18,6 +20,8 @@ class AnnouncementUpdate(BaseModel):
     """Update an announcement."""
     title: Optional[str] = None
     body: Optional[str] = None
+    link_url: Optional[str] = None
+    link_text: Optional[str] = None
     audience: Optional[str] = None
     domain_id: Optional[int] = None
     is_published: Optional[bool] = None
@@ -29,6 +33,8 @@ class AnnouncementResponse(BaseModel):
     id: int
     title: str
     body: str
+    link_url: Optional[str] = None
+    link_text: Optional[str] = None
     audience: Optional[str] = None
     domain_id: Optional[int] = None
     is_published: bool = True

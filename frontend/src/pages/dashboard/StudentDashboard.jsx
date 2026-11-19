@@ -111,6 +111,7 @@ export const StudentDashboard = () => {
   // State
   const [data, setData] = useState(null);
   const [announcements, setAnnouncements] = useState([]);
+  const [myStarAwards, setMyStarAwards] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeDomainTab, setActiveDomainTab] = useState('');
 
@@ -164,17 +165,30 @@ export const StudentDashboard = () => {
   const fetchDashboardData = async () => {
     try {
       setLoading(true);
-      const [dashRes, annRes] = await Promise.all([
+      const [dashRes, annRes, starRes] = await Promise.all([
         dashboardAPI.getStudentDashboard({ domain_id: currentDomain?.id || undefined }),
         announcementsAPI.list().catch(() => ({ data: [] })),
+        curriculumAPI.getMyStarAwards({ domain_id: currentDomain?.id || undefined }).catch(() => ({ data: { items: [] } })),
       ]);
       setData(dashRes.data);
       const annList = Array.isArray(annRes.data) ? annRes.data : annRes.data?.items || [];
       setAnnouncements(annList);
+      setMyStarAwards(starRes.data?.items || []);
     } catch {
       toast.error('Failed to load your learning journey dashboard');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDismissStarNotification = async (awardId) => {
+    try {
+      await curriculumAPI.markStarAwardSeen(awardId);
+      setMyStarAwards((prev) =>
+        prev.map((a) => (a.id === awardId ? { ...a, is_unseen: false, student_seen_at: new Date().toISOString() } : a))
+      );
+    } catch {
+      toast.error('Could not acknowledge achievement notification.');
     }
   };
 
@@ -377,6 +391,70 @@ export const StudentDashboard = () => {
           <StudentSettingsView />
         ) : (
           <div className="space-y-6 max-w-7xl mx-auto pb-12">
+            {/* Star Achievement Notification Banner (only when unseen admin star awards exist) */}
+            {myStarAwards.filter((a) => a.is_unseen).length > 0 && (
+              <div className="space-y-2.5">
+                {myStarAwards
+                  .filter((a) => a.is_unseen)
+                  .map((award) => (
+                    <div
+                      key={award.id}
+                      className="rounded-2xl border border-amber-200 bg-amber-50/90 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs"
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-600">
+                          <Star className="w-5 h-5 fill-amber-400 text-amber-500" />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                              New Star Achievement Earned
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-amber-600 font-extrabold text-xs">
+                              {Array.from({ length: award.stars }).map((_, i) => (
+                                <Star key={i} className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                              ))}
+                              <span className="ml-1">{award.stars} / 5</span>
+                            </span>
+                          </div>
+                          <p className="text-sm font-extrabold text-slate-900">
+                            {award.target_title}
+                            {award.domain_name ? ` · ${award.domain_name}` : ''}
+                          </p>
+                          {award.reason && (
+                            <p className="text-xs text-slate-700">{award.reason}</p>
+                          )}
+                          <p className="text-[11px] text-slate-500">
+                            Awarded on{' '}
+                            {award.awarded_at
+                              ? new Date(award.awarded_at).toLocaleDateString()
+                              : 'Recently'}
+                            {award.awarded_by_name ? ` by ${award.awarded_by_name}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => navigate('/dashboard?tab=Achievements')}
+                          className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700 transition-colors"
+                        >
+                          View Achievements
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDismissStarNotification(award.id)}
+                          className="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors"
+                          title="Acknowledge notification"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+
             {/* 1. ROYAL PURPLE GRADIENT WELCOME HERO SECTION */}
             <section className="welcome">
               <div className="welcome-copy">
@@ -1135,6 +1213,20 @@ export const StudentDashboard = () => {
             <p className="text-sm text-[var(--text-secondary)] leading-relaxed whitespace-pre-wrap">
               {selectedAnnouncement.body || selectedAnnouncement.content || selectedAnnouncement.description}
             </p>
+
+            {selectedAnnouncement.link_url && (
+              <div className="pt-3">
+                <a
+                  href={selectedAnnouncement.link_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#E2F2E8] text-[#276B45] hover:bg-[#d0ead8] transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {selectedAnnouncement.link_text || 'Visit Attached Link'}
+                </a>
+              </div>
+            )}
 
             <div className="flex justify-end pt-4 mt-6 border-t border-[var(--border-color)]">
               <button

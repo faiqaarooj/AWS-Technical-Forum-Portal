@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { curriculumAPI, sessionResourcesAPI } from '../../services/api';
+import { curriculumAPI, sessionResourcesAPI, tasksAPI } from '../../services/api';
 import Button from '../common/Button';
 import {
   X,
@@ -82,7 +82,9 @@ export const ResourcePreviewModal = ({ resource, onClose, onDownload }) => {
   const isTextLike = !isLink && ['txt', 'md', 'csv', 'json', 'yaml', 'yml'].includes(ext);
 
   const inlineUrl =
-    resource.source === 'session'
+    resource.source === 'task'
+      ? tasksAPI.getDocumentUrl(resource.taskId, false)
+      : resource.source === 'session'
       ? sessionResourcesAPI.getFileUrl(resource.sessionId, resource.id, false)
       : curriculumAPI.getResourcePreviewUrl(resource.id);
 
@@ -98,7 +100,9 @@ export const ResourcePreviewModal = ({ resource, onClose, onDownload }) => {
       try {
         setLoadingText(true);
         const res =
-          resource.source === 'session'
+          resource.source === 'task'
+            ? await tasksAPI.fetchDocumentText(resource.taskId)
+            : resource.source === 'session'
             ? await sessionResourcesAPI.fetchTextContent(resource.sessionId, resource.id)
             : await curriculumAPI.fetchResourceTextContent(resource.id);
         if (!active) return;

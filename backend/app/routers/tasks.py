@@ -1,8 +1,10 @@
 """Task management router — CRUD, assignments, requirement doc parsing, checklist tracking."""
 
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from pydantic import BaseModel
@@ -15,17 +17,20 @@ from app.models.domain_membership import DomainMembership, MembershipStatus
 from app.models.task_assignment import TaskAssignment
 from app.models.student_profile import StudentProfile
 from app.models.submission import Submission
+from app.models.review import Review
 from app.models.email_notification import EmailNotification
 from app.models.team import Team
 from app.models.user import User, UserRole
 from app.schemas.task import TaskCreate, TaskUpdate, TaskResponse
 from app.middleware.auth import (
+    get_current_user_flexible,
     require_active,
     require_admin,
     get_authorized_domain_ids,
     require_domain_admin_access,
 )
 from app.services.audit_service import log_audit
+from app.services.file_service import save_upload, get_file_path, delete_file
 from app.models.task_progress import StudentTaskProgress, StudentChecklistProgress, StudentProgressStatus
 from app.services.task_progress_service import (
     verify_student_task_access,
@@ -39,6 +44,45 @@ from app.utils.helpers import is_task_overdue
 from app.services.email_service import email_service
 
 router = APIRouter(prefix="/tasks", tags=["Task Management"])
+
+ALLOWED_TASK_DOC_EXTENSIONS = {".pdf", ".md", ".txt", ".docx"}
+TASK_DOC_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+MAX_TASK_DOC_BYTES = 25 * 1024 * 1024  # 25 MB
+
+
+def _has_stored_task_doc(task: Task) -> bool:
+    """Return True ONLY when a persisted requirement document genuinely exists inside secure upload storage."""
+    if not getattr(task, "requirement_doc_stored_path", None):
+        return False
+    try:
+        get_file_path(task.requirement_doc_stored_path)
+        return True
+    except (FileNotFoundError, PermissionError):
+        return False
+
+
+def _get_task_dependency_counts(db: Session, task_id: int) -> Dict[str, int]:
+    """Compute historical dependency counts protecting a task from permanent deletion."""
+    submissions_count = db.query(Submission.id).filter(Submission.task_id == task_id).count()
+    reviews_count = (
+        db.query(Review.id)
+        .join(Submission, Review.submission_id == Submission.id)
+        .filter(Submission.task_id == task_id)
+        .count()
+    )
+    progress_count = db.query(StudentTaskProgress.id).filter(StudentTaskProgress.task_id == task_id).count()
+    checklist_count = db.query(StudentChecklistProgress.id).filter(StudentChecklistProgress.task_id == task_id).count()
+    return {
+        "submissions": submissions_count,
+        "reviews": reviews_count,
+        "task_progress": progress_count,
+        "checklist_progress": checklist_count,
+    }
 
 
 class CreateTaskWithAssignments(BaseModel):
@@ -298,6 +342,16 @@ def list_tasks(
                 assignees.append({"type": "team", "id": a.team_id, "name": a.team.name})
 
         dom = t.domain
+        has_req_doc = _has_stored_task_doc(t)
+        dep_counts = _get_task_dependency_counts(db, t.id) if current_user.is_admin else None
+        can_delete_task = (
+            dep_counts is not None
+            and dep_counts["submissions"] == 0
+            and dep_counts["reviews"] == 0
+            and dep_counts["task_progress"] == 0
+            and dep_counts["checklist_progress"] == 0
+        ) if current_user.is_admin else False
+
         items.append({
             "id": t.id,
             "title": t.title,
@@ -314,8 +368,12 @@ def list_tasks(
             "related_resource_id": t.related_resource_id,
             "related_resource": related_resource,
             "has_document": related_resource is not None,
+            "has_requirement_document": has_req_doc,
+            "requirement_doc_mime_type": t.requirement_doc_mime_type if has_req_doc else None,
+            "requirement_doc_size_bytes": t.requirement_doc_size_bytes if has_req_doc else None,
             "is_mandatory": t.is_mandatory,
             "is_published": t.is_published,
+            "is_archived": bool(t.is_archived),
             "phase_number": t.phase_number,
             "week_number": t.week_number,
             "order_index": t.order_index,
@@ -328,6 +386,8 @@ def list_tasks(
             "submission_history": sub_summary["submission_history"] if sub_summary else [],
             "can_resubmit": sub_summary["can_resubmit"] if sub_summary else True,
             "has_submission": bool(sub_summary and sub_summary["submission"]),
+            "can_delete": can_delete_task,
+            "dependency_counts": dep_counts,
             "created_by": t.created_by,
             "assignees": assignees,
             "assigned_user_ids": assigned_user_ids,
@@ -733,6 +793,17 @@ def get_task(
             assignees.append({"type": "team", "id": a.team_id, "name": a.team.name})
 
     dom = task.domain
+    related_resource = resolve_task_document(db, task)
+    has_req_doc = _has_stored_task_doc(task)
+    dep_counts = _get_task_dependency_counts(db, task.id) if current_user.is_admin else None
+    can_delete_task = (
+        dep_counts is not None
+        and dep_counts["submissions"] == 0
+        and dep_counts["reviews"] == 0
+        and dep_counts["task_progress"] == 0
+        and dep_counts["checklist_progress"] == 0
+    ) if current_user.is_admin else False
+
     return {
         "id": task.id,
         "title": task.title,
@@ -747,8 +818,14 @@ def get_task(
         "session_id": task.session_id,
         "submission_format": task.submission_format or "github_or_link",
         "related_resource_id": task.related_resource_id,
+        "related_resource": related_resource,
+        "has_document": related_resource is not None,
+        "has_requirement_document": has_req_doc,
+        "requirement_doc_mime_type": task.requirement_doc_mime_type if has_req_doc else None,
+        "requirement_doc_size_bytes": task.requirement_doc_size_bytes if has_req_doc else None,
         "is_mandatory": task.is_mandatory,
         "is_published": task.is_published,
+        "is_archived": bool(task.is_archived),
         "phase_number": task.phase_number,
         "week_number": task.week_number,
         "order_index": task.order_index,
@@ -757,6 +834,8 @@ def get_task(
         "expected_outcome": task.expected_outcome,
         "requirement_doc_name": task.requirement_doc_name,
         "checklist": task_checklist,
+        "can_delete": can_delete_task,
+        "dependency_counts": dep_counts,
         "created_by": task.created_by,
         "assignees": assignees,
         "assigned_user_ids": assigned_user_ids,
@@ -764,6 +843,118 @@ def get_task(
         "submissions_count": len(task.submissions),
         "created_at": task.created_at,
     }
+
+
+@router.post("/{task_id}/document")
+async def upload_task_document(
+    task_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
+    """Authorized Admin uploads or replaces a persisted requirement document (PDF, MD, TXT, DOCX) for a task."""
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    require_domain_admin_access(admin_user, task.domain_id, db)
+
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in ALLOWED_TASK_DOC_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported document format. Allowed: PDF, Markdown (.md), Text (.txt), and Word (.docx).",
+        )
+
+    try:
+        saved = await save_upload(file, subfolder="task_docs", max_bytes=MAX_TASK_DOC_BYTES)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    old_path = task.requirement_doc_stored_path
+    task.requirement_doc_name = saved["original_name"]
+    task.requirement_doc_stored_path = saved["stored_path"]
+    task.requirement_doc_mime_type = saved["mime_type"] or TASK_DOC_MEDIA_TYPES.get(ext, "application/octet-stream")
+    task.requirement_doc_size_bytes = saved["size_bytes"]
+
+    try:
+        log_audit(
+            db,
+            actor_id=admin_user.id,
+            action="UPLOAD_TASK_DOCUMENT",
+            entity_type="task",
+            entity_id=task.id,
+            details={
+                "original_name": saved["original_name"],
+                "size_bytes": saved["size_bytes"],
+                "replaced_existing": bool(old_path),
+            },
+        )
+        db.commit()
+        db.refresh(task)
+    except Exception:
+        db.rollback()
+        delete_file(saved["stored_path"])
+        raise
+
+    if old_path and old_path != task.requirement_doc_stored_path:
+        delete_file(old_path)
+
+    return {
+        "message": "Requirement document uploaded successfully.",
+        "task_id": task.id,
+        "requirement_doc_name": task.requirement_doc_name,
+        "has_requirement_document": True,
+        "requirement_doc_mime_type": task.requirement_doc_mime_type,
+        "requirement_doc_size_bytes": task.requirement_doc_size_bytes,
+    }
+
+
+@router.get("/{task_id}/document")
+def get_task_document(
+    task_id: int,
+    download: bool = Query(False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_flexible),
+):
+    """Serve a task's persisted requirement document securely with strict role & domain authorization."""
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+
+    if current_user.role == UserRole.student:
+        if not verify_student_task_access(db, current_user, task):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: You are not authorized to access this task document.",
+            )
+    else:
+        require_domain_admin_access(current_user, task.domain_id, db)
+
+    if not task.requirement_doc_stored_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No requirement document file is stored for this task. Upload PDF to enable preview.",
+        )
+
+    try:
+        file_path = get_file_path(task.requirement_doc_stored_path)
+    except (FileNotFoundError, PermissionError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Requirement document file not found.")
+
+    ext = file_path.suffix.lower()
+    media_type = task.requirement_doc_mime_type or TASK_DOC_MEDIA_TYPES.get(ext, "application/octet-stream")
+    safe_name = task.requirement_doc_name or file_path.name
+    disposition = "attachment" if download else "inline"
+
+    return FileResponse(
+        path=file_path,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.put("/{task_id}")
@@ -908,15 +1099,19 @@ def toggle_checklist_item(
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
-    # Authorization check for students: verify domain and task assignment
-    if current_user.role == UserRole.student:
-        if not verify_student_task_access(db, current_user, task):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access Denied: You are not assigned to this task or not enrolled in its domain."
-            )
-    else:
-        require_domain_admin_access(current_user, task.domain_id, db)
+    # Strict role separation: only students toggle personal checklist progress;
+    # admins view requirements read-only and edit specs via PUT /tasks/{task_id}.
+    if current_user.role != UserRole.student:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Task requirements are read-only for administrators. Only students check off their own checklist progress.",
+        )
+
+    if not verify_student_task_access(db, current_user, task):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: You are not assigned to this task or not enrolled in its domain."
+        )
 
     # Locate checklist item in master task definition
     checklist = list(task.checklist or [])
@@ -1053,24 +1248,28 @@ def delete_task(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Admin deletes a task ONLY if it has zero student submissions or progress; otherwise requires archiving."""
+    """Admin deletes a task ONLY if it has zero student submissions, reviews, task progress, or checklist progress."""
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     require_domain_admin_access(admin_user, task.domain_id, db)
 
-    has_submissions = db.query(Submission.id).filter(Submission.task_id == task_id).first() is not None
-    has_progress = db.query(StudentTaskProgress.id).filter(StudentTaskProgress.task_id == task_id).first() is not None
-    if has_submissions or has_progress:
+    deps = _get_task_dependency_counts(db, task_id)
+    if (
+        deps["submissions"] > 0
+        or deps["reviews"] > 0
+        or deps["task_progress"] > 0
+        or deps["checklist_progress"] > 0
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Cannot permanently delete a task with existing student submissions or progress. Archive it instead via PATCH /api/v1/tasks/{task_id}/archive.",
+            detail="Cannot permanently delete a task with existing student submissions, reviews, or checklist/task progress. Archive it instead.",
         )
 
     title_copy = task.title
     domain_copy = task.domain_id
+    doc_path_copy = task.requirement_doc_stored_path
     db.query(TaskAssignment).filter(TaskAssignment.task_id == task_id).delete()
-    db.query(StudentChecklistProgress).filter(StudentChecklistProgress.task_id == task_id).delete()
     db.delete(task)
     log_audit(
         db,
@@ -1081,4 +1280,8 @@ def delete_task(
         details={"title": title_copy, "domain_id": domain_copy},
     )
     db.commit()
+
+    if doc_path_copy:
+        delete_file(doc_path_copy)
+
     return {"message": "Task deleted successfully"}

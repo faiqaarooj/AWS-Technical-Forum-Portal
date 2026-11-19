@@ -3,7 +3,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useDomain } from '../../context/DomainContext';
-import { tasksAPI, teamsAPI, studentsAPI } from '../../services/api';
+import { tasksAPI, teamsAPI, studentsAPI, sessionResourcesAPI } from '../../services/api';
 import TopBar from '../../components/layout/TopBar';
 import Button from '../../components/common/Button';
 import Input, { Textarea, Select } from '../../components/common/Input';
@@ -11,6 +11,7 @@ import { Card } from '../../components/common/Card';
 import { StatusBadge } from '../../components/common/Badge';
 import { Modal, LoadingSpinner, EmptyState } from '../../components/common/StatCard';
 import UserAvatar from '../../components/common/UserAvatar';
+import ResourcePreviewModal from '../../components/admin/ResourcePreviewModal';
 import {
   TaskDocumentPreviewModal,
   TaskDetailsAndSubmitModal,
@@ -56,7 +57,11 @@ export const TasksListPage = () => {
   const { domains, allDomains, currentDomain, selectDomain } = useDomain();
   const navigate = useNavigate();
 
+  const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState([]);
+  const [pendingDocFile, setPendingDocFile] = useState(null);
+  const [adminPreviewResource, setAdminPreviewResource] = useState(null);
+  const [specDetailTask, setSpecDetailTask] = useState(null);
 
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -245,32 +250,55 @@ export const TasksListPage = () => {
     }
   };
 
-  // Handle uploading and parsing requirements document (.md, .txt, .pdf)
+  // Handle uploading and parsing requirements document (.md, .txt, .pdf, .docx)
   const handleDocUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setParseLoading(true);
-    const formData = new FormData();
-    formData.append('file', file);
-
-    try {
-      const res = await tasksAPI.parseRequirements(formData);
-      const parsedItems = res.data.checklist || [];
-      setTaskForm((prev) => ({
-        ...prev,
-        requirement_doc_name: file.name,
-        // If title is empty, infer from document name
-        title: prev.title || file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '),
-        checklist: [...prev.checklist, ...parsedItems],
-      }));
-      toast.success(`Extracted ${parsedItems.length} checklist items from ${file.name}`);
-    } catch (err) {
-      toast.error(err.response?.data?.detail || 'Failed to parse document');
-    } finally {
-      setParseLoading(false);
+    const ext = file.name.includes('.') ? `.${file.name.split('.').pop().toLowerCase()}` : '';
+    if (!['.pdf', '.md', '.markdown', '.txt', '.docx'].includes(ext)) {
+      toast.error('Unsupported format. Please upload a PDF, Markdown (.md), Text (.txt), or DOCX file.');
       e.target.value = '';
+      return;
     }
+    if (file.size > 25 * 1024 * 1024) {
+      toast.error('File exceeds the 25 MB maximum upload limit.');
+      e.target.value = '';
+      return;
+    }
+
+    setPendingDocFile(file);
+    setTaskForm((prev) => ({
+      ...prev,
+      requirement_doc_name: file.name,
+      title: prev.title || file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '),
+    }));
+
+    if (['.md', '.markdown', '.txt', '.pdf'].includes(ext)) {
+      setParseLoading(true);
+      const formData = new FormData();
+      formData.append('file', file);
+      try {
+        const res = await tasksAPI.parseRequirements(formData);
+        const parsedItems = res.data.checklist || [];
+        if (parsedItems.length > 0) {
+          setTaskForm((prev) => ({
+            ...prev,
+            checklist: [...prev.checklist, ...parsedItems],
+          }));
+          toast.success(`Attached ${file.name} & extracted ${parsedItems.length} requirement items.`);
+        } else {
+          toast.success(`Attached ${file.name} (ready to save & preview).`);
+        }
+      } catch {
+        toast.success(`Attached ${file.name} (file will be stored when you save).`);
+      } finally {
+        setParseLoading(false);
+      }
+    } else {
+      toast.success(`Attached ${file.name} (file will be stored when you save).`);
+    }
+    e.target.value = '';
   };
 
   const addManualChecklistItem = () => {
@@ -320,9 +348,20 @@ export const TasksListPage = () => {
             : [],
       };
 
-      await tasksAPI.create(payload);
+      const createRes = await tasksAPI.create(payload);
+      const newTaskId = createRes.data?.id;
+      if (pendingDocFile && newTaskId) {
+        const docFd = new FormData();
+        docFd.append('file', pendingDocFile);
+        try {
+          await tasksAPI.uploadDocument(newTaskId, docFd);
+        } catch (docErr) {
+          toast.error(docErr.response?.data?.detail || 'Task created, but document upload failed.');
+        }
+      }
       toast.success('Task created successfully!');
       setIsCreateOpen(false);
+      setPendingDocFile(null);
       setTaskForm(initialForm);
       fetchTasks();
     } catch (err) {
@@ -333,6 +372,7 @@ export const TasksListPage = () => {
   };
 
   const handleOpenEdit = (task) => {
+    setPendingDocFile(null);
     setEditingTask(task);
     setTaskForm({
       title: task.title,
@@ -381,8 +421,14 @@ export const TasksListPage = () => {
       };
 
       await tasksAPI.update(editingTask.id, payload);
+      if (pendingDocFile) {
+        const docFd = new FormData();
+        docFd.append('file', pendingDocFile);
+        await tasksAPI.uploadDocument(editingTask.id, docFd);
+      }
       toast.success('Task updated successfully!');
       setEditingTask(null);
+      setPendingDocFile(null);
       setTaskForm(initialForm);
       fetchTasks();
     } catch (err) {
@@ -422,15 +468,64 @@ export const TasksListPage = () => {
     }
   };
 
-  const handleDeleteTask = async (taskId) => {
-    if (!window.confirm('Are you sure you want to delete this task?')) return;
+  const handleArchiveTask = async (task) => {
+    if (!window.confirm(`Archive "${task.title}"? Historical student submissions and progress will be preserved.`)) return;
     try {
-      await tasksAPI.delete(taskId);
+      await tasksAPI.archive(task.id);
+      toast.success('Task archived safely.');
+      fetchTasks();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to archive task');
+    }
+  };
+
+  const handleDeleteTask = async (task) => {
+    if (!task.can_delete) {
+      toast.error('This task has student submissions or progress and cannot be deleted. Archive it instead.');
+      return;
+    }
+    if (!window.confirm(`Permanently delete "${task.title}"?`)) return;
+    try {
+      await tasksAPI.delete(task.id);
       toast.success('Task deleted');
       fetchTasks();
-    } catch {
-      toast.error('Failed to delete task');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to delete task');
     }
+  };
+
+  const openAdminDocumentPreview = (task) => {
+    if (task.has_requirement_document) {
+      setAdminPreviewResource({
+        source: 'task',
+        taskId: task.id,
+        id: `task_doc_${task.id}`,
+        title: task.title,
+        fileName: task.requirement_doc_name || 'task-document.pdf',
+        fileSizeBytes: task.requirement_doc_size_bytes || null,
+        hasFile: true,
+      });
+      return;
+    }
+    if (task.has_document && task.related_resource) {
+      const rr = task.related_resource;
+      setAdminPreviewResource({
+        source: 'session',
+        sessionId: rr.session_id || task.session_id,
+        id: rr.id,
+        title: rr.title || task.title,
+        fileName: rr.filename || rr.title || 'document',
+        externalUrl: rr.url || null,
+        hasFile: rr.type === 'document',
+      });
+    }
+  };
+
+  const toggleSelectionMode = () => {
+    setSelectionMode((prev) => {
+      if (prev) setSelectedTaskIds([]);
+      return !prev;
+    });
   };
 
   const toggleSelectTask = (taskId) => {
@@ -440,7 +535,7 @@ export const TasksListPage = () => {
   };
 
   const toggleSelectAll = () => {
-    if (selectedTaskIds.length === tasks.length) {
+    if (selectedTaskIds.length === tasks.length && tasks.length > 0) {
       setSelectedTaskIds([]);
     } else {
       setSelectedTaskIds(tasks.map((t) => t.id));
@@ -448,31 +543,66 @@ export const TasksListPage = () => {
   };
 
   const handleBulkArchive = async () => {
-    if (!window.confirm(`Archive ${selectedTaskIds.length} selected task(s)? They will be hidden from active student assignments.`)) return;
-    try {
-      await Promise.all(
-        selectedTaskIds.map((id) => tasksAPI.update(id, { is_published: false }))
-      );
-      toast.success(`${selectedTaskIds.length} task(s) archived`);
+    if (selectedTaskIds.length === 0) return;
+    if (!window.confirm(`Archive ${selectedTaskIds.length} selected task(s)? Historical student submissions and progress will be preserved.`)) return;
+
+    const results = await Promise.allSettled(
+      selectedTaskIds.map((id) => tasksAPI.archive(id))
+    );
+    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
+    const failedCount = results.length - succeeded;
+
+    if (succeeded > 0 && failedCount === 0) {
+      toast.success(`Archived ${succeeded} task(s) safely.`);
       setSelectedTaskIds([]);
-      fetchTasks();
-    } catch {
-      toast.error('Failed to archive some tasks');
+      setSelectionMode(false);
+    } else if (succeeded > 0) {
+      toast.error(`Archived ${succeeded} task(s); ${failedCount} failed.`);
+      setSelectedTaskIds([]);
+    } else {
+      toast.error(`Failed to archive selected task(s).`);
     }
+    fetchTasks();
   };
 
   const handleBulkDelete = async () => {
-    if (!window.confirm(`Are you sure you want to delete ${selectedTaskIds.length} selected task(s)?`)) return;
-    try {
-      await Promise.all(
-        selectedTaskIds.map((id) => tasksAPI.delete(id))
-      );
-      toast.success(`${selectedTaskIds.length} task(s) deleted`);
+    if (selectedTaskIds.length === 0) return;
+    if (!window.confirm(`Attempt to permanently delete ${selectedTaskIds.length} selected task(s)? Tasks with student submissions or progress are automatically protected.`)) return;
+
+    const results = await Promise.allSettled(
+      selectedTaskIds.map((id) => tasksAPI.delete(id).then(() => ({ id })))
+    );
+
+    let deletedCount = 0;
+    const protectedIds = [];
+    let otherErrors = 0;
+
+    results.forEach((res, idx) => {
+      const tid = selectedTaskIds[idx];
+      if (res.status === 'fulfilled') {
+        deletedCount += 1;
+      } else if (res.reason?.response?.status === 409) {
+        protectedIds.push(tid);
+      } else {
+        otherErrors += 1;
+      }
+    });
+
+    if (deletedCount > 0 && protectedIds.length === 0 && otherErrors === 0) {
+      toast.success(`Deleted ${deletedCount} task(s).`);
       setSelectedTaskIds([]);
-      fetchTasks();
-    } catch {
-      toast.error('Failed to delete some tasks');
+      setSelectionMode(false);
+    } else if (protectedIds.length > 0) {
+      const parts = [];
+      if (deletedCount > 0) parts.push(`${deletedCount} deleted`);
+      parts.push(`${protectedIds.length} protected by student submissions/progress (click Archive Selected instead)`);
+      if (otherErrors > 0) parts.push(`${otherErrors} failed`);
+      toast.error(parts.join(' · '), { duration: 6000 });
+      setSelectedTaskIds(protectedIds);
+    } else {
+      toast.error(`Failed to delete ${otherErrors} task(s).`);
     }
+    fetchTasks();
   };
 
   const getDomainIcon = (code, isSelected = false) => {
@@ -495,28 +625,28 @@ export const TasksListPage = () => {
     switch (code) {
       case 'web':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-blue-500/10 text-blue-400 border border-blue-500/20 font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
             <Globe className="w-3 h-3" />
             {name}
           </span>
         );
       case 'cloud':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-amber-500/10 text-amber-400 border border-amber-500/20 font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
             <Cloud className="w-3 h-3" />
             {name}
           </span>
         );
       case 'devops':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-[#E2F2E8] text-[#276B45] border border-[#C6E2D1] font-semibold">
             <Terminal className="w-3 h-3" />
             {name}
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-purple-500/10 text-purple-400 border border-purple-500/20 font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-slate-100 text-[#52635A] border border-[#E5EBE7] font-semibold">
             <Layers className="w-3 h-3" />
             {name}
           </span>
@@ -554,20 +684,33 @@ export const TasksListPage = () => {
                 Assign deliverables, attach requirement documents, and track student completion.
               </p>
             </div>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={PlusCircle}
-              onClick={() => {
-                setTaskForm({
-                  ...initialForm,
-                  domain_id: currentDomain?.id ? String(currentDomain.id) : (domains[0]?.id ? String(domains[0].id) : ''),
-                });
-                setIsCreateOpen(true);
-              }}
-            >
-              New Task
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {tasks.length > 0 && (
+                <Button
+                  variant={selectionMode ? 'primary' : 'secondary'}
+                  size="sm"
+                  icon={CheckSquare}
+                  onClick={toggleSelectionMode}
+                >
+                  {selectionMode ? 'Done Selecting' : 'Select'}
+                </Button>
+              )}
+              <Button
+                variant="primary"
+                size="sm"
+                icon={PlusCircle}
+                onClick={() => {
+                  setPendingDocFile(null);
+                  setTaskForm({
+                    ...initialForm,
+                    domain_id: currentDomain?.id ? String(currentDomain.id) : (domains[0]?.id ? String(domains[0].id) : ''),
+                  });
+                  setIsCreateOpen(true);
+                }}
+              >
+                New Task
+              </Button>
+            </div>
           </div>
         )}
         {/* Domain Workspace Selector Bar */}
@@ -618,71 +761,9 @@ export const TasksListPage = () => {
           </div>
         </div>
 
-        {/* Automated Deadline Condition Bar (Admin Only) */}
-        {isAdmin && (
-          <div
-            className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-4 rounded-xl border border-[#E5EBE7] bg-[#E2F2E8] transition-all"
-          >
-            <div className="flex items-start sm:items-center gap-3">
-              <div
-                className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-white text-[#2F8052] border border-[#E5EBE7]"
-              >
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-[#172B24] uppercase tracking-wider">
-                    Automated Deadline Condition Alerts
-                  </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white text-[#2F8052] border border-[#2F8052]/30">
-                    Active
-                  </span>
-                </div>
-                <p className="text-xs text-[#64756B] mt-0.5">
-                  Evaluates upcoming task deadlines and automatically delivers branded reminder emails to students in that domain who haven't submitted yet.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
-              <div className="flex items-center gap-1.5 text-xs text-[#172B24] font-medium">
-                <span>Condition:</span>
-                <select
-                  value={conditionHours}
-                  onChange={(e) => setConditionHours(e.target.value)}
-                  className="bg-white border border-[#E5EBE7] rounded-lg px-2.5 py-1.5 text-xs text-[#172B24] font-medium focus:outline-none focus:border-[#2F8052]"
-                >
-                  <option value="12">Due within 12 Hours</option>
-                  <option value="24">Due within 24 Hours</option>
-                  <option value="48">Due within 48 Hours</option>
-                  <option value="72">Due within 72 Hours</option>
-                </select>
-              </div>
-
-              <button
-                onClick={handleRunConditionCheck}
-                disabled={autoCheckLoading}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white transition-all bg-[#2F8052] hover:bg-[#276B45] disabled:opacity-50 shadow-xs"
-              >
-                {autoCheckLoading ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Scanning Tasks...</span>
-                  </>
-                ) : (
-                  <>
-                    <Bell className="w-3.5 h-3.5" />
-                    <span>Scan & Dispatch Now</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Filters */}
-        <div className="flex flex-wrap gap-3 items-center justify-between border border-[#E5EBE7] bg-white p-4 rounded-2xl shadow-xs transition-colors">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto">
+        {/* Filters & Compact Inline Deadline Reminders Bar */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border border-[#E5EBE7] bg-white p-3.5 rounded-2xl shadow-xs">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto">
             <div className="w-full sm:w-44">
               <Select
                 value={statusFilter}
@@ -714,55 +795,84 @@ export const TasksListPage = () => {
               />
             </div>
           </div>
+
+          {/* Minimal Inline Deadline Reminder Control (Admin Only — wired to POST /tasks/reminders/check-deadlines) */}
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 lg:pt-0 border-t lg:border-t-0 border-[#EDF1EE]">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#52635A]">
+                <Clock className="w-3.5 h-3.5 text-[#2F8052]" />
+                Deadline Reminders:
+              </span>
+              <select
+                value={conditionHours}
+                onChange={(e) => setConditionHours(e.target.value)}
+                aria-label="Deadline reminder window"
+                className="h-9 bg-[#F7FAF8] border border-[#E5EBE7] rounded-lg px-2.5 text-xs font-medium text-[#172B24] focus:outline-none focus:border-[#2F8052] focus:bg-white"
+              >
+                <option value="12">Due within 12h</option>
+                <option value="24">Due within 24h</option>
+                <option value="48">Due within 48h</option>
+                <option value="72">Due within 72h</option>
+              </select>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={Bell}
+                isLoading={autoCheckLoading}
+                onClick={handleRunConditionCheck}
+                title="Send deadline reminder emails to unsubmitted students for tasks due within the selected window"
+              >
+                Send Reminders
+              </Button>
+            </div>
+          )}
         </div>
 
-        {/* Bulk Task Management Bar (Admin Only - Phase 5) */}
-        {isAdmin && tasks.length > 0 && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 px-4 rounded-xl bg-white border border-[#E5EBE7] shadow-xs">
+        {/* On-Demand Bulk Selection Bar (Admin Only — hidden until Select mode is enabled) */}
+        {isAdmin && selectionMode && tasks.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#F7FAF8] border border-[#C6E2D1]">
             <div className="flex items-center gap-3">
               <label className="flex items-center gap-2 text-xs font-semibold text-[#172B24] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={selectedTaskIds.length === tasks.length && tasks.length > 0}
                   onChange={toggleSelectAll}
-                  className="w-4 h-4 rounded border-[#E5EBE7] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
+                  className="w-4 h-4 rounded border-[#C8D6CD] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
                 />
-                <span>Select All Visible Tasks ({tasks.length})</span>
+                <span>Select All ({tasks.length})</span>
               </label>
-              {selectedTaskIds.length > 0 && (
-                <span className="text-xs font-bold text-[#2F8052] bg-[#E2F2E8] px-2 py-0.5 rounded-full">
-                  {selectedTaskIds.length} selected
-                </span>
-              )}
+              <span className="text-xs font-bold text-[#276B45] bg-[#E2F2E8] px-2.5 py-0.5 rounded-full">
+                {selectedTaskIds.length} selected
+              </span>
             </div>
 
-            {selectedTaskIds.length > 0 && (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={Archive}
-                  onClick={handleBulkArchive}
-                >
-                  Archive Selected
-                </Button>
-                <Button
-                  variant="danger"
-                  size="sm"
-                  icon={Trash2}
-                  onClick={handleBulkDelete}
-                >
-                  Delete Selected
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSelectedTaskIds([])}
-                >
-                  Deselect All
-                </Button>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={Archive}
+                disabled={selectedTaskIds.length === 0}
+                onClick={handleBulkArchive}
+              >
+                Archive Selected
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                icon={Trash2}
+                disabled={selectedTaskIds.length === 0}
+                onClick={handleBulkDelete}
+              >
+                Delete Selected
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={toggleSelectionMode}
+              >
+                Cancel
+              </Button>
+            </div>
           </div>
         )}
 
@@ -896,190 +1006,208 @@ export const TasksListPage = () => {
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
-            {tasks.map((task) => {
-              const checklist = task.checklist || [];
-              const completedCount = checklist.filter((c) => c.completed).length;
-              const percent =
-                checklist.length > 0
-                  ? Math.round((completedCount / checklist.length) * 100)
-                  : 0;
+          /* ADMIN VIEW: Clean Linear Table Layout (no admin checkboxes on requirements, on-demand selection, real document preview) */
+          <div className="rounded-2xl border border-[#E5EBE7] bg-white shadow-[0_5px_18px_rgba(32,70,49,0.03)] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[980px] text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E5EBE7] bg-[#F7FAF8] text-[#52635A] text-[10px] uppercase tracking-[0.12em] font-extrabold">
+                    {selectionMode && <th className="py-3.5 pl-5 pr-2 w-10" />}
+                    <th className={`py-3.5 ${selectionMode ? 'px-3' : 'pl-6 pr-4'}`}>Task</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Domain</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Document</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Deadline</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Assigned</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Status</th>
+                    <th className="py-3.5 pl-4 pr-6 text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EDF1EE]">
+                  {tasks.map((task) => {
+                    const checklist = task.checklist || [];
+                    const hasPreviewableDoc = Boolean(
+                      task.has_requirement_document || (task.has_document && task.related_resource)
+                    );
+                    const isOverdueTask =
+                      task.deadline &&
+                      new Date(task.deadline) < new Date() &&
+                      task.status !== 'approved';
+                    const diffHours = task.deadline
+                      ? Math.round((new Date(task.deadline) - new Date()) / (1000 * 60 * 60))
+                      : null;
 
-              return (
-                <div
-                  key={task.id}
-                  className="border border-[#E5EBE7] bg-white rounded-2xl p-5 transition-all shadow-xs"
-                >
-                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                    <div className="flex items-start gap-3 flex-1">
-                      {isAdmin && (
-                        <input
-                          type="checkbox"
-                          checked={selectedTaskIds.includes(task.id)}
-                          onChange={() => toggleSelectTask(task.id)}
-                          className="w-4 h-4 rounded border-[#E5EBE7] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer mt-1"
-                        />
-                      )}
-                      <div className="space-y-2 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-bold text-[#172B24]">{task.title}</h3>
-                          <StatusBadge status={task.priority} />
-                          <StatusBadge status={task.status} />
+                    return (
+                      <tr
+                        key={task.id}
+                        className={`hover:bg-[#F7FAF8]/80 transition-colors ${
+                          selectionMode && selectedTaskIds.includes(task.id) ? 'bg-[#E2F2E8]/35' : ''
+                        }`}
+                      >
+                        {selectionMode && (
+                          <td className="py-4 pl-5 pr-2 align-middle">
+                            <input
+                              type="checkbox"
+                              checked={selectedTaskIds.includes(task.id)}
+                              onChange={() => toggleSelectTask(task.id)}
+                              aria-label={`Select ${task.title}`}
+                              className="w-4 h-4 rounded border-[#C8D6CD] text-[#2F8052] focus:ring-[#2F8052] cursor-pointer"
+                            />
+                          </td>
+                        )}
+
+                        <td className={`py-4 ${selectionMode ? 'px-3' : 'pl-6 pr-4'} max-w-[320px]`}>
+                          <button
+                            type="button"
+                            onClick={() => setSpecDetailTask(task)}
+                            className="text-left group"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-sm text-[#172B24] group-hover:text-[#2F8052] transition-colors">
+                                {task.title}
+                              </span>
+                              <StatusBadge status={task.priority} />
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-[#64756B] line-clamp-1">
+                              {task.description || 'No description provided.'}
+                            </p>
+                            {checklist.length > 0 && (
+                              <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#52635A]">
+                                <FileText className="w-3 h-3 text-[#2F8052]" />
+                                {checklist.length} requirement{checklist.length === 1 ? '' : 's'} (read-only spec)
+                              </span>
+                            )}
+                          </button>
+                        </td>
+
+                        <td className="py-4 px-4 whitespace-nowrap">
                           {getDomainBadge(task)}
-                          {task.requirement_doc_name && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-blue-50 text-blue-700 border border-blue-200">
-                              <FileText className="w-3 h-3" />
-                              {task.requirement_doc_name}
-                            </span>
+                        </td>
+
+                        <td className="py-4 px-4 whitespace-nowrap">
+                          {hasPreviewableDoc ? (
+                            <button
+                              type="button"
+                              onClick={() => openAdminDocumentPreview(task)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#E2F2E8] text-[#276B45] border border-[#C6E2D1] hover:bg-[#d3ebd9] transition-colors"
+                              title={task.requirement_doc_name || task.related_resource?.filename || 'Preview document'}
+                            >
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                              <span className="max-w-[140px] truncate">
+                                Preview
+                              </span>
+                            </button>
+                          ) : task.requirement_doc_name ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(task)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100/70 transition-colors"
+                              title={`Legacy filename "${task.requirement_doc_name}" was not persisted on disk. Click to upload PDF.`}
+                            >
+                              <UploadCloud className="w-3.5 h-3.5 shrink-0" />
+                              <span>Upload PDF to enable preview.</span>
+                            </button>
+                          ) : (
+                            <span className="text-xs text-[#8A9990]">—</span>
                           )}
-                          {task.deadline && (() => {
-                            const diffHours = Math.round((new Date(task.deadline) - new Date()) / (1000 * 60 * 60));
-                            if (diffHours < 0 && task.status !== 'approved') {
-                              return (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                        </td>
+
+                        <td className="py-4 px-4 whitespace-nowrap">
+                          {task.deadline ? (
+                            <div className="space-y-0.5">
+                              <div className="text-xs font-medium text-[#172B24]">
+                                {new Date(task.deadline).toLocaleDateString()}
+                              </div>
+                              {isOverdueTask ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700">
                                   <AlertTriangle className="w-3 h-3" />
                                   Overdue
                                 </span>
-                              );
-                            } else if (diffHours >= 0 && diffHours <= 48 && task.status !== 'approved') {
-                              return (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 animate-pulse">
+                              ) : diffHours !== null && diffHours >= 0 && diffHours <= 48 && task.status !== 'approved' ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800">
                                   <Clock className="w-3 h-3" />
                                   Due in {diffHours}h
                                 </span>
-                              );
-                            }
-                            return null;
-                          })()}
-                        </div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[#64756B]">No deadline</span>
+                          )}
+                        </td>
 
-                        <p className="text-xs text-[#64756B] leading-relaxed max-w-3xl whitespace-pre-line">
-                          {task.description || 'No description provided.'}
-                        </p>
-
-                        <div className="flex flex-wrap items-center gap-4 text-xs text-[#64756B] pt-1">
-                          <span className="flex items-center gap-1.5">
-                            <Clock className="w-3.5 h-3.5 text-[#64756B]" />
-                            Deadline:{' '}
-                            {task.deadline
-                              ? new Date(task.deadline).toLocaleDateString()
-                              : 'No deadline'}
-                          </span>
-
-                          <span className="flex items-center gap-1.5 text-[#64756B]">
-                            <Users className="w-3.5 h-3.5" />
+                        <td className="py-4 px-4 max-w-[180px]">
+                          <span className="text-xs font-medium text-[#3E5047] block truncate">
                             {task.assignment_type === 'all'
-                              ? 'All Students (Open)'
+                              ? 'All Students'
                               : task.assignees?.length > 0
-                              ? `Assigned to: ${task.assignees.map((a) => a.name).join(', ')}`
+                              ? task.assignees.map((a) => a.name).join(', ')
                               : 'Unassigned'}
                           </span>
-                        </div>
+                        </td>
 
-                        {/* Interactive Requirements Checklist */}
-                        {checklist.length > 0 && (
-                          <div className="mt-4 pt-3 border-t border-[#E5EBE7] space-y-2.5">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-[#172B24] flex items-center gap-1.5">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-[#2F8052]" />
-                                Requirements Checklist ({completedCount}/{checklist.length})
-                              </span>
-                              <span className="text-[11px] font-mono text-[#64756B]">
-                                {percent}% done
-                              </span>
-                            </div>
+                        <td className="py-4 px-4 whitespace-nowrap">
+                          <StatusBadge status={task.status} />
+                        </td>
 
-                            {/* Progress bar */}
-                            <div className="w-full h-1.5 bg-[#E5EBE7] rounded-full overflow-hidden">
-                              <div
-                                className="h-full rounded-full transition-all duration-300 bg-[#2F8052]"
-                                style={{ width: `${percent}%` }}
-                              />
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                              {checklist.map((item) => (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={() =>
-                                    handleToggleChecklist(task.id, item.id, item.completed)
-                                  }
-                                  className={`flex items-start gap-2.5 p-2.5 rounded-lg text-left text-xs transition-colors border ${
-                                    item.completed
-                                      ? 'bg-[#F7FAF8] border-[#E5EBE7] text-[#64756B] line-through'
-                                      : 'bg-[#F7FAF8] hover:bg-[#E2F2E8] border-[#E5EBE7] text-[#172B24]'
-                                  }`}
-                                >
-                                  {item.completed ? (
-                                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#2F8052]" />
-                                  ) : (
-                                    <Circle className="w-4 h-4 shrink-0 mt-0.5 text-[#64756B]" />
-                                  )}
-                                  <span className="leading-tight">{item.text}</span>
-                                </button>
-                              ))}
-                            </div>
+                        <td className="py-4 pl-4 pr-6 whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSpecDetailTask(task)}
+                              className="p-2 text-[#52635A] hover:text-[#172B24] hover:bg-[#F7FAF8] rounded-lg transition-colors border border-[#E5EBE7]"
+                              title="View read-only task specification"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openTrackerModal(task)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg transition-colors border border-[#C6E2D1] bg-[#E2F2E8]/70 text-[#276B45] hover:bg-[#2F8052] hover:text-white"
+                              title="Track submissions & remind pending students"
+                            >
+                              <Bell className="w-3.5 h-3.5" />
+                              <span>Track</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(task)}
+                              className="p-2 text-[#52635A] hover:text-[#172B24] hover:bg-[#E2F2E8] rounded-lg transition-colors border border-[#E5EBE7]"
+                              title="Edit task"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleArchiveTask(task)}
+                              className="p-2 text-amber-700 hover:bg-amber-50 rounded-lg transition-colors border border-[#E5EBE7]"
+                              title="Archive task (preserves student submissions & progress)"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTask(task)}
+                              disabled={!task.can_delete}
+                              className={`p-2 rounded-lg transition-colors border ${
+                                task.can_delete
+                                  ? 'text-rose-600 hover:bg-rose-50 border-rose-200'
+                                  : 'text-[#B5C2BA] border-[#E5EBE7] cursor-not-allowed'
+                              }`}
+                              title={
+                                task.can_delete
+                                  ? 'Delete unused task'
+                                  : 'Cannot permanently delete: has student submissions or progress. Archive instead.'
+                              }
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Actions buttons */}
-                    <div className="flex items-center gap-2 shrink-0 self-start md:self-center">
-                      {!isAdmin && task.status === 'not_started' && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          icon={Play}
-                          onClick={() => handleStartTask(task.id)}
-                        >
-                          Start
-                        </Button>
-                      )}
-
-                      {!isAdmin && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          icon={Send}
-                          onClick={() => navigate(`/submissions?taskId=${task.id}`)}
-                        >
-                          Submit
-                        </Button>
-                      )}
-
-                      {isAdmin && (
-                        <>
-                          <button
-                            onClick={() => openTrackerModal(task)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-all border border-[#2F8052]/30 bg-[#E2F2E8] text-[#2F8052] hover:bg-[#2F8052] hover:text-white shadow-xs"
-                            title="Track submissions & remind pending students"
-                          >
-                            <Bell className="w-3.5 h-3.5" />
-                            <span>Track & Remind</span>
-                          </button>
-                          <button
-                            onClick={() => handleOpenEdit(task)}
-                            className="p-2 text-[#64756B] hover:text-[#172B24] hover:bg-[#E2F2E8] rounded-lg transition-colors border border-[#E5EBE7]"
-                            title="Edit task"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteTask(task.id)}
-                            className="p-2 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors border border-rose-200"
-                            title="Delete task"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
@@ -1111,10 +1239,15 @@ export const TasksListPage = () => {
             </p>
             <input
               type="file"
-              accept=".md,.markdown,.txt,.pdf"
+              accept=".md,.markdown,.txt,.pdf,.docx"
               onChange={handleDocUpload}
               className="block w-full text-xs text-[#64756B] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#E2F2E8] file:text-[#2F8052] hover:file:bg-[#d0ead7] cursor-pointer"
             />
+            {pendingDocFile && (
+              <p className="mt-2 text-[11px] font-semibold text-[#276B45]">
+                Ready to upload on save: {pendingDocFile.name}
+              </p>
+            )}
           </div>
 
           <Input
@@ -1395,21 +1528,31 @@ export const TasksListPage = () => {
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSaveEdit} className="space-y-4">
-          {/* Option to re-parse / append requirements */}
-          <div className="p-3 rounded-xl border border-dashed border-[#2F8052]/40 bg-[#E2F2E8]/40 flex items-center justify-between">
+          {/* Option to upload/replace persisted requirement document */}
+          <div className="p-3 rounded-xl border border-dashed border-[#2F8052]/40 bg-[#E2F2E8]/40 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-[#64756B]">
-              <span className="text-[#172B24] font-medium block">Update Requirements Document</span>
-              {taskForm.requirement_doc_name && (
-                <span className="text-[11px] text-blue-600">
-                  Current: {taskForm.requirement_doc_name}
+              <span className="text-[#172B24] font-medium block">Requirement Document (PDF, MD, TXT, DOCX)</span>
+              {pendingDocFile ? (
+                <span className="text-[11px] font-semibold text-[#276B45]">
+                  New file queued for upload: {pendingDocFile.name}
                 </span>
+              ) : editingTask?.has_requirement_document ? (
+                <span className="text-[11px] text-[#276B45]">
+                  Stored &amp; previewable: {taskForm.requirement_doc_name}
+                </span>
+              ) : taskForm.requirement_doc_name ? (
+                <span className="text-[11px] text-amber-800">
+                  {taskForm.requirement_doc_name} — Upload PDF to enable preview.
+                </span>
+              ) : (
+                <span className="text-[11px] text-[#64756B]">No document uploaded yet.</span>
               )}
             </div>
-            <label className="py-1 px-3 rounded-lg bg-white border border-[#E5EBE7] hover:bg-[#E2F2E8] text-xs font-semibold text-[#172B24] cursor-pointer transition-colors">
-              <span>{parseLoading ? 'Parsing...' : 'Upload & Append'}</span>
+            <label className="py-1.5 px-3 rounded-lg bg-white border border-[#E5EBE7] hover:bg-[#E2F2E8] text-xs font-semibold text-[#172B24] cursor-pointer transition-colors">
+              <span>{parseLoading ? 'Parsing...' : 'Upload PDF / Doc'}</span>
               <input
                 type="file"
-                accept=".md,.markdown,.txt,.pdf"
+                accept=".md,.markdown,.txt,.pdf,.docx"
                 onChange={handleDocUpload}
                 className="hidden"
               />
@@ -1939,6 +2082,155 @@ export const TasksListPage = () => {
           </div>
         )}
       </Modal>
+
+      {/* ADMIN READ-ONLY TASK SPECIFICATION MODAL */}
+      {isAdmin && (
+        <Modal
+          isOpen={Boolean(specDetailTask)}
+          onClose={() => setSpecDetailTask(null)}
+          title={specDetailTask ? specDetailTask.title : 'Task Specification'}
+          maxWidth="max-w-2xl"
+        >
+          {specDetailTask && (
+            <div className="space-y-4 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge status={specDetailTask.priority} />
+                <StatusBadge status={specDetailTask.status} />
+                {getDomainBadge(specDetailTask)}
+                <span className="text-[11px] text-[#64756B] ml-auto">
+                  Phase {specDetailTask.phase_number || 1} &middot; Week {specDetailTask.week_number || 1}
+                </span>
+              </div>
+
+              <div className="rounded-xl bg-[#F7FAF8] border border-[#E5EBE7] p-4 space-y-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#64756B]">
+                  Instructions &amp; Description
+                </span>
+                <p className="text-xs text-[#172B24] leading-relaxed whitespace-pre-line">
+                  {specDetailTask.description || 'No description provided.'}
+                </p>
+              </div>
+
+              {/* Document Section */}
+              <div className="rounded-xl border border-[#E5EBE7] bg-white p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#64756B] block">
+                    Requirement Document
+                  </span>
+                  {specDetailTask.has_requirement_document ? (
+                    <span className="text-xs font-semibold text-[#172B24] truncate block mt-0.5">
+                      {specDetailTask.requirement_doc_name}
+                    </span>
+                  ) : specDetailTask.has_document && specDetailTask.related_resource ? (
+                    <span className="text-xs font-semibold text-[#172B24] truncate block mt-0.5">
+                      {specDetailTask.related_resource.title || specDetailTask.related_resource.filename}
+                    </span>
+                  ) : specDetailTask.requirement_doc_name ? (
+                    <span className="text-xs font-medium text-amber-800 block mt-0.5">
+                      {specDetailTask.requirement_doc_name} — Upload PDF to enable preview.
+                    </span>
+                  ) : (
+                    <span className="text-xs text-[#64756B] block mt-0.5">No document attached.</span>
+                  )}
+                </div>
+
+                {specDetailTask.has_requirement_document || (specDetailTask.has_document && specDetailTask.related_resource) ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={Eye}
+                    onClick={() => openAdminDocumentPreview(specDetailTask)}
+                  >
+                    Preview Document
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={UploadCloud}
+                    onClick={() => {
+                      const t = specDetailTask;
+                      setSpecDetailTask(null);
+                      handleOpenEdit(t);
+                    }}
+                  >
+                    Upload Document
+                  </Button>
+                )}
+              </div>
+
+              {/* Read-Only Requirements Specification (zero admin checkboxes) */}
+              <div className="rounded-xl border border-[#E5EBE7] bg-white p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#64756B]">
+                    Requirements Specification (Read-Only for Admins)
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#2F8052]">
+                    {(specDetailTask.checklist || []).length} item{(specDetailTask.checklist || []).length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                {(specDetailTask.checklist || []).length === 0 ? (
+                  <p className="text-xs text-[#64756B]">No checklist requirements defined for this task.</p>
+                ) : (
+                  <ol className="space-y-2 pl-0 list-none">
+                    {(specDetailTask.checklist || []).map((item, idx) => (
+                      <li
+                        key={item.id || idx}
+                        className="flex items-start gap-2.5 rounded-lg bg-[#F7FAF8] border border-[#E5EBE7] px-3 py-2 text-xs text-[#172B24]"
+                      >
+                        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#E2F2E8] text-[10px] font-bold text-[#276B45]">
+                          {idx + 1}
+                        </span>
+                        <span className="leading-relaxed">{item.text}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                <p className="text-[11px] text-[#64756B]">
+                  Students check off these requirements individually in the Student Portal. To inspect per-student completion, use <strong>Track</strong>.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5EBE7]">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={Edit3}
+                  onClick={() => {
+                    const t = specDetailTask;
+                    setSpecDetailTask(null);
+                    handleOpenEdit(t);
+                  }}
+                >
+                  Edit Task
+                </Button>
+                <Button variant="primary" size="sm" onClick={() => setSpecDetailTask(null)}>
+                  Close
+                </Button>
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* ADMIN IN-APP DOCUMENT PREVIEW MODAL */}
+      {isAdmin && adminPreviewResource && (
+        <ResourcePreviewModal
+          resource={adminPreviewResource}
+          onClose={() => setAdminPreviewResource(null)}
+          onDownload={() => {
+            if (adminPreviewResource.source === 'task') {
+              tasksAPI.downloadDocument(adminPreviewResource.taskId, adminPreviewResource.fileName);
+            } else if (adminPreviewResource.source === 'session') {
+              sessionResourcesAPI.downloadFile(
+                adminPreviewResource.sessionId,
+                adminPreviewResource.id,
+                adminPreviewResource.fileName
+              );
+            }
+          }}
+        />
+      )}
 
       {/* STUDENT IN-PLACE TASK DETAILS, SUBMISSION & DOCUMENT PREVIEW MODALS */}
       {!isAdmin && activeStudentModalTask && (

@@ -49,6 +49,9 @@ class CurriculumPhase(Base):
     prerequisites = Column(Text, nullable=True)
     completion_requirements = Column(JSON, nullable=True, default=dict)
     associated_badge_id = Column(Integer, ForeignKey("badges.id", ondelete="SET NULL"), nullable=True)
+    star_award_enabled = Column(Boolean, default=False, nullable=False)
+    star_award_scale = Column(Integer, default=5, nullable=True)  # 1..5 potential stars (never auto-awarded)
+    star_award_criteria = Column(Text, nullable=True)
     is_published = Column(Boolean, default=True, nullable=False)
     is_archived = Column(Boolean, default=False, nullable=False)
     order_index = Column(Integer, default=0, nullable=False)
@@ -79,6 +82,9 @@ class CurriculumWeek(Base):
     learning_objectives = Column(Text, nullable=True)
     expected_outcomes = Column(Text, nullable=True)
     completion_criteria = Column(JSON, nullable=True, default=list)
+    star_award_enabled = Column(Boolean, default=False, nullable=False)
+    star_award_scale = Column(Integer, default=5, nullable=True)  # 1..5 potential stars (never auto-awarded)
+    star_award_criteria = Column(Text, nullable=True)
     is_published = Column(Boolean, default=True, nullable=False)
     is_archived = Column(Boolean, default=False, nullable=False)
     order_index = Column(Integer, default=0, nullable=False)
@@ -223,4 +229,34 @@ class StudentPhaseProgress(Base):
     student = relationship("User", foreign_keys=[student_id])
     unlocked_by_user = relationship("User", foreign_keys=[unlocked_by])
     domain = relationship("Domain")
+
+
+class StudentStarAward(Base):
+    """Admin-controlled Phase/Week star recognition (1-5 stars) — strictly separate from completion and badges."""
+    __tablename__ = "student_star_awards"
+
+    id = Column(Integer, primary_key=True, index=True)
+    student_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    domain_id = Column(Integer, ForeignKey("domains.id", ondelete="CASCADE"), nullable=False, index=True)
+    target_type = Column(String(16), nullable=False, index=True)  # 'phase' | 'week'
+    phase_id = Column(Integer, ForeignKey("curriculum_phases.id", ondelete="SET NULL"), nullable=True, index=True)
+    week_id = Column(Integer, ForeignKey("curriculum_weeks.id", ondelete="SET NULL"), nullable=True, index=True)
+    phase_number = Column(Integer, nullable=False)
+    week_number = Column(Integer, nullable=True)
+    target_title_snapshot = Column(String(255), nullable=False)
+    stars = Column(Integer, nullable=False)  # strictly 1..5
+    reason = Column(Text, nullable=True)
+    awarded_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    awarded_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=True)
+    student_seen_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Relationships
+    student = relationship("User", foreign_keys=[student_id])
+    awarded_by_user = relationship("User", foreign_keys=[awarded_by])
+    updated_by_user = relationship("User", foreign_keys=[updated_by])
+    domain = relationship("Domain")
+    phase = relationship("CurriculumPhase", foreign_keys=[phase_id])
+    week = relationship("CurriculumWeek", foreign_keys=[week_id])
 

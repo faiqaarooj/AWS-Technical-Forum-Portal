@@ -1,5 +1,6 @@
 """Auth & RBAC middleware — centralized authentication, role checks, and fail-closed domain isolation."""
 
+from datetime import timezone
 from typing import Optional, List
 from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -17,6 +18,7 @@ security = HTTPBearer(auto_error=False)
 def _resolve_user_from_token(token: str, db: Session) -> User:
     """Resolve a User record from a Firebase ID token or local JWT."""
     user_email = None
+    token_iat = None
 
     if settings.firebase_enabled:
         decoded = verify_firebase_token(token)
@@ -31,6 +33,7 @@ def _resolve_user_from_token(token: str, db: Session) -> User:
                 detail="Invalid or expired token",
             )
         user_email = payload.get("sub")
+        token_iat = payload.get("iat")
 
     if not user_email:
         raise HTTPException(
@@ -44,6 +47,15 @@ def _resolve_user_from_token(token: str, db: Session) -> User:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
         )
+
+    # Guard against pre-deletion JWTs authenticating a later re-invited account with the same email
+    if token_iat is not None and user.created_at is not None:
+        created_dt = user.created_at if user.created_at.tzinfo else user.created_at.replace(tzinfo=timezone.utc)
+        if float(token_iat) < (created_dt.timestamp() - 5.0):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token is no longer valid for this account",
+            )
 
     if user.account_status == AccountStatus.disabled:
         raise HTTPException(

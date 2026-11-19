@@ -28,6 +28,7 @@ from app.models.curriculum import (
     ProjectMilestone,
     ProjectSubmission,
     StudentPhaseProgress,
+    StudentStarAward,
     ResourceType,
     ProjectStatus,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "ProjectMilestone",
     "ProjectSubmission",
     "StudentPhaseProgress",
+    "StudentStarAward",
     "ResourceType",
     "ProjectStatus",
 ]

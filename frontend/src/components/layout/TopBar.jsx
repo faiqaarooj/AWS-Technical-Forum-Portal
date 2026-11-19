@@ -3,7 +3,7 @@ import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useDomain } from '../../context/DomainContext';
 import { authAPI } from '../../services/api';
-import { Menu, Save, Lock } from 'lucide-react';
+import { Menu, Save, Lock, Mail } from 'lucide-react';
 import UserAvatar from '../common/UserAvatar';
 import ProfileAvatarEditor from '../common/ProfileAvatarEditor';
 import Button from '../common/Button';
@@ -19,9 +19,42 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
   const [nameInput, setNameInput] = useState(user?.full_name || user?.profile?.full_name || '');
   const [savingName, setSavingName] = useState(false);
 
+  // Super Admin Change Email state
+  const [showEmailChange, setShowEmailChange] = useState(false);
+  const [newEmail, setNewEmail] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [savingEmail, setSavingEmail] = useState(false);
+
   useEffect(() => {
     setNameInput(user?.full_name || user?.profile?.full_name || '');
   }, [user]);
+
+  const handleSaveEmail = async (e) => {
+    e.preventDefault();
+    if (!newEmail.trim() || !currentPassword) {
+      toast.error('New email and current password are required.');
+      return;
+    }
+    try {
+      setSavingEmail(true);
+      const res = await authAPI.changeEmail({
+        new_email: newEmail.trim(),
+        current_password: currentPassword,
+      });
+      if (res.data?.access_token) {
+        localStorage.setItem('hub_token', res.data.access_token);
+      }
+      toast.success('Super Admin email updated successfully.');
+      setNewEmail('');
+      setCurrentPassword('');
+      setShowEmailChange(false);
+      if (refreshUser) await refreshUser();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to update email.');
+    } finally {
+      setSavingEmail(false);
+    }
+  };
 
   const handleSaveDisplayName = async (e) => {
     e.preventDefault();
@@ -205,6 +238,73 @@ export const TopBar = ({ title, subtitle, actions, breadcrumb }) => {
               </Button>
             </div>
           </form>
+
+          {isSuperAdmin && (
+            <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-700 block">
+                    Super Admin Email
+                  </span>
+                  <span className="text-xs text-[#52635A] truncate block max-w-[200px]" title={user?.email}>
+                    {user?.email}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowEmailChange((p) => !p)}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2F8052] hover:underline"
+                >
+                  <Mail className="w-3 h-3" />
+                  {showEmailChange ? 'Close' : 'Change Email'}
+                </button>
+              </div>
+
+              {showEmailChange && (
+                <form onSubmit={handleSaveEmail} className="rounded-xl border border-rose-200 bg-rose-50/40 p-3 space-y-2.5">
+                  <label className="grid gap-1 text-[11px] font-bold text-[#172B24]">
+                    New Super Admin Email *
+                    <input
+                      type="email"
+                      required
+                      value={newEmail}
+                      onChange={(e) => setNewEmail(e.target.value)}
+                      placeholder="e.g. admin@community.org"
+                      className="w-full h-8 rounded-lg border border-[#D7E2DB] bg-white px-2.5 text-xs text-[#172B24] outline-none focus:border-rose-500"
+                    />
+                  </label>
+                  <label className="grid gap-1 text-[11px] font-bold text-[#172B24]">
+                    Current Password (Confirm Identity) *
+                    <input
+                      type="password"
+                      required
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Enter current password"
+                      className="w-full h-8 rounded-lg border border-[#D7E2DB] bg-white px-2.5 text-xs text-[#172B24] outline-none focus:border-rose-500"
+                    />
+                  </label>
+                  <div className="flex justify-end gap-1.5 pt-1">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setShowEmailChange(false);
+                        setNewEmail('');
+                        setCurrentPassword('');
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" variant="primary" size="sm" isLoading={savingEmail}>
+                      Update Email
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       </Modal>
     </header>

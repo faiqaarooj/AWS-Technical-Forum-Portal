@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 
 export const StatCard = ({ title, value, icon: Icon, trend, subtitle }) => {
   return (
@@ -34,24 +35,23 @@ export const StatCard = ({ title, value, icon: Icon, trend, subtitle }) => {
 export const Modal = ({ isOpen, onClose, title, children, maxWidth = 'max-w-lg' }) => {
   if (!isOpen) return null;
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 backdrop-blur-sm animate-in fade-in duration-150 overflow-y-auto"
-      style={{ backgroundColor: 'var(--overlay-scrim)' }}
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-white/30 backdrop-blur-md animate-in fade-in duration-150 overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className={`border border-[var(--border-color)] rounded-2xl w-full ${maxWidth} p-5 sm:p-6 relative my-auto max-h-[90vh] flex flex-col bg-[var(--surface-card)] text-[var(--text-primary)] shadow-2xl`}
+        className={`border border-white/80 rounded-2xl w-full ${maxWidth} p-5 sm:p-6 relative my-auto max-h-[90vh] flex flex-col bg-white/95 backdrop-blur-xl text-[#172B24] shadow-[0_24px_64px_rgba(15,23,42,0.18)] ring-1 ring-slate-900/5`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between pb-3.5 border-b border-[var(--border-subtle)] mb-4 shrink-0">
-          <h3 className="text-base sm:text-lg font-extrabold tracking-tight truncate pr-2 text-[var(--text-primary)]">
+        <div className="flex items-center justify-between pb-3.5 border-b border-slate-200/70 mb-4 shrink-0">
+          <h3 className="text-base sm:text-lg font-extrabold tracking-tight truncate pr-2 text-[#172B24]">
             {title}
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="grid h-8 w-8 place-items-center rounded-lg border border-[var(--border-color)] transition-colors text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+            className="grid h-8 w-8 place-items-center rounded-lg border border-[#E5EBE7] text-[#64756B] hover:text-[#172B24] hover:bg-[#F7FAF8] transition-colors"
             aria-label="Close modal"
           >
             ✕
@@ -63,6 +63,10 @@ export const Modal = ({ isOpen, onClose, title, children, maxWidth = 'max-w-lg' 
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 };
 
 export const LoadingSpinner = ({ text = 'Loading data...' }) => {

@@ -21,6 +21,7 @@ from app.models.curriculum import (
     ProjectMilestone,
     ProjectSubmission,
     StudentPhaseProgress,
+    StudentStarAward,
     ResourceType,
     ProjectStatus,
 )
@@ -74,6 +75,9 @@ class PhaseCreate(BaseModel):
     prerequisites: Optional[str] = None
     completion_requirements: Optional[Dict[str, Any]] = {}
     associated_badge_id: Optional[int] = None
+    star_award_enabled: Optional[bool] = False
+    star_award_scale: Optional[int] = 5
+    star_award_criteria: Optional[str] = None
     is_published: Optional[bool] = True
     order_index: Optional[int] = 0
 
@@ -86,6 +90,9 @@ class PhaseUpdate(BaseModel):
     prerequisites: Optional[str] = None
     completion_requirements: Optional[Dict[str, Any]] = None
     associated_badge_id: Optional[int] = None
+    star_award_enabled: Optional[bool] = None
+    star_award_scale: Optional[int] = None
+    star_award_criteria: Optional[str] = None
     is_published: Optional[bool] = None
     order_index: Optional[int] = None
 
@@ -99,6 +106,9 @@ class WeekCreate(BaseModel):
     learning_objectives: Optional[str] = None
     expected_outcomes: Optional[str] = None
     completion_criteria: Optional[List[str]] = []
+    star_award_enabled: Optional[bool] = False
+    star_award_scale: Optional[int] = 5
+    star_award_criteria: Optional[str] = None
     is_published: Optional[bool] = True
     order_index: Optional[int] = 0
 
@@ -109,8 +119,28 @@ class WeekUpdate(BaseModel):
     learning_objectives: Optional[str] = None
     expected_outcomes: Optional[str] = None
     completion_criteria: Optional[List[str]] = None
+    star_award_enabled: Optional[bool] = None
+    star_award_scale: Optional[int] = None
+    star_award_criteria: Optional[str] = None
     is_published: Optional[bool] = None
     order_index: Optional[int] = None
+
+
+class StarAwardCreate(BaseModel):
+    student_id: int
+    domain_id: int
+    target_type: str  # 'phase' | 'week'
+    phase_id: Optional[int] = None
+    week_id: Optional[int] = None
+    phase_number: Optional[int] = None
+    week_number: Optional[int] = None
+    stars: int  # strictly 1..5
+    reason: Optional[str] = None
+
+
+class StarAwardUpdate(BaseModel):
+    stars: Optional[int] = None  # strictly 1..5
+    reason: Optional[str] = None
 
 
 class ResourceLinkCreate(BaseModel):
@@ -143,8 +173,8 @@ class ResourceUpdate(BaseModel):
 
 class ProjectCreate(BaseModel):
     domain_id: int
-    phase_number: int = 1
-    week_number: Optional[int] = None
+    phase_number: int
+    week_number: int
     title: str
     problem_statement: Optional[str] = None
     learning_objectives: Optional[str] = None
@@ -163,6 +193,8 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
+    phase_number: Optional[int] = None
+    week_number: Optional[int] = None
     title: Optional[str] = None
     problem_statement: Optional[str] = None
     learning_objectives: Optional[str] = None
@@ -190,6 +222,7 @@ class MilestoneCreate(BaseModel):
 
 
 class MilestoneUpdate(BaseModel):
+    milestone_number: Optional[int] = None
     title: Optional[str] = None
     instructions: Optional[str] = None
     deliverables: Optional[str] = None
@@ -216,6 +249,14 @@ class UnlockOverrideRequest(BaseModel):
     override_reason: str
 
 
+class PhaseRestoreRequest(BaseModel):
+    publish: bool = False
+
+
+class WeekRestoreRequest(BaseModel):
+    publish: bool = False
+
+
 # ---------------------------------------------------------------------------
 # Phase Endpoints
 # ---------------------------------------------------------------------------
@@ -224,31 +265,44 @@ class UnlockOverrideRequest(BaseModel):
 def list_phases(
     domain_id: Optional[int] = Query(None),
     include_unpublished: bool = Query(False),
+    view: Optional[str] = Query(None, description="active | archived"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
-    """List phases with strict role & domain isolation (students never see unpublished phases)."""
-    query = db.query(CurriculumPhase).filter(CurriculumPhase.is_archived == False)
+    """List phases with strict role & domain isolation (students never see unpublished or archived phases)."""
+    base_query = db.query(CurriculumPhase)
 
     if current_user.role == UserRole.student:
         enrolled_ids = get_student_enrolled_domain_ids(current_user, db)
         if domain_id is not None:
             if domain_id not in enrolled_ids:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
-            query = query.filter(CurriculumPhase.domain_id == domain_id)
+            base_query = base_query.filter(CurriculumPhase.domain_id == domain_id)
         else:
-            query = query.filter(CurriculumPhase.domain_id.in_(enrolled_ids)) if enrolled_ids else query.filter(CurriculumPhase.id == -1)
-        # Unconditionally enforce published-only for students (ignore include_unpublished)
-        query = query.filter(CurriculumPhase.is_published == True)
+            base_query = base_query.filter(CurriculumPhase.domain_id.in_(enrolled_ids)) if enrolled_ids else base_query.filter(CurriculumPhase.id == -1)
+        # Unconditionally enforce published and non-archived for students
+        query = base_query.filter(CurriculumPhase.is_published == True, CurriculumPhase.is_archived == False)
+        active_count = query.count()
+        archived_count = 0
     else:
         auth_ids = get_authorized_domain_ids(current_user, db)
         if domain_id is not None:
             require_domain_admin_access(current_user, domain_id, db)
-            query = query.filter(CurriculumPhase.domain_id == domain_id)
+            base_query = base_query.filter(CurriculumPhase.domain_id == domain_id)
         elif auth_ids is not None:
-            query = query.filter(CurriculumPhase.domain_id.in_(auth_ids)) if auth_ids else query.filter(CurriculumPhase.id == -1)
-        if not include_unpublished:
-            query = query.filter(CurriculumPhase.is_published == True)
+            base_query = base_query.filter(CurriculumPhase.domain_id.in_(auth_ids)) if auth_ids else base_query.filter(CurriculumPhase.id == -1)
+
+        active_count = base_query.filter(CurriculumPhase.is_archived == False).count()
+        archived_count = base_query.filter(CurriculumPhase.is_archived == True).count()
+
+        if view == "archived":
+            query = base_query.filter(CurriculumPhase.is_archived == True)
+        elif view == "all":
+            query = base_query
+        else:
+            query = base_query.filter(CurriculumPhase.is_archived == False)
+            if not include_unpublished:
+                query = query.filter(CurriculumPhase.is_published == True)
 
     phases = query.order_by(CurriculumPhase.domain_id, CurriculumPhase.phase_number, CurriculumPhase.order_index).all()
 
@@ -276,6 +330,12 @@ def list_phases(
             Task.phase_number == p.phase_number,
         ).count()
 
+        awarded_stars_count = db.query(StudentStarAward).filter(
+            StudentStarAward.domain_id == p.domain_id,
+            StudentStarAward.target_type == "phase",
+            StudentStarAward.phase_number == p.phase_number,
+        ).count()
+
         result.append({
             "id": p.id,
             "domain_id": p.domain_id,
@@ -291,7 +351,12 @@ def list_phases(
             "associated_badge_id": p.associated_badge_id,
             "badge_name": p.associated_badge.title if p.associated_badge else None,
             "badge_icon": p.associated_badge.badge_icon if p.associated_badge else None,
+            "star_award_enabled": bool(p.star_award_enabled),
+            "star_award_scale": p.star_award_scale or 5,
+            "star_award_criteria": p.star_award_criteria,
+            "awarded_stars_count": awarded_stars_count,
             "is_published": p.is_published,
+            "is_archived": p.is_archived,
             "order_index": p.order_index,
             "weeks_count": weeks_count,
             "sessions_count": sessions_count,
@@ -300,6 +365,13 @@ def list_phases(
             "created_at": p.created_at.isoformat() if p.created_at else None,
         })
 
+    if view is not None:
+        return {
+            "items": result,
+            "total": len(result),
+            "active_count": active_count,
+            "archived_count": archived_count,
+        }
     return result
 
 
@@ -332,6 +404,10 @@ def create_phase(
             detail=f"Phase {phase_num} already exists for this domain.",
         )
 
+    star_scale = phase_data.star_award_scale if phase_data.star_award_scale is not None else 5
+    if star_scale < 1 or star_scale > 5:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Star award scale must be between 1 and 5.")
+
     phase = CurriculumPhase(
         domain_id=phase_data.domain_id,
         phase_number=phase_num,
@@ -342,6 +418,9 @@ def create_phase(
         prerequisites=phase_data.prerequisites,
         completion_requirements=phase_data.completion_requirements or {},
         associated_badge_id=phase_data.associated_badge_id,
+        star_award_enabled=bool(phase_data.star_award_enabled),
+        star_award_scale=star_scale,
+        star_award_criteria=(phase_data.star_award_criteria or "").strip() or None,
         is_published=phase_data.is_published if phase_data.is_published is not None else True,
         order_index=phase_data.order_index or 0,
     )
@@ -376,6 +455,11 @@ def update_phase(
     check_admin_domain_access(admin, phase.domain_id, db)
 
     update_dict = phase_data.dict(exclude_unset=True)
+    if "star_award_scale" in update_dict and update_dict["star_award_scale"] is not None:
+        if update_dict["star_award_scale"] < 1 or update_dict["star_award_scale"] > 5:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Star award scale must be between 1 and 5.")
+    if "star_award_criteria" in update_dict and update_dict["star_award_criteria"] is not None:
+        update_dict["star_award_criteria"] = update_dict["star_award_criteria"].strip() or None
     for key, value in update_dict.items():
         setattr(phase, key, value)
 
@@ -392,7 +476,7 @@ def delete_phase(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Archive a phase."""
+    """Archive a phase safely (soft archive preserving all child records)."""
     phase = db.query(CurriculumPhase).filter(CurriculumPhase.id == phase_id).first()
     if not phase:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Phase not found.")
@@ -402,9 +486,68 @@ def delete_phase(
     # Soft archive
     phase.is_archived = True
     phase.is_published = False
+    phase.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="ARCHIVE_PHASE",
+        entity_type="curriculum_phase",
+        entity_id=phase.id,
+        details={
+            "domain_id": phase.domain_id,
+            "phase_number": phase.phase_number,
+            "title": phase.title,
+        },
+    )
     db.commit()
 
-    return {"message": f"Phase {phase.phase_number} archived successfully."}
+    return {"message": f"Phase {phase.phase_number} archived safely."}
+
+
+@router.post("/phases/{phase_id}/restore")
+def restore_phase(
+    phase_id: int,
+    payload: PhaseRestoreRequest = PhaseRestoreRequest(),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin restores an archived phase as Draft (default) or Published (after publication validation)."""
+    phase = db.query(CurriculumPhase).filter(CurriculumPhase.id == phase_id).first()
+    if not phase:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Phase not found.")
+
+    check_admin_domain_access(admin, phase.domain_id, db)
+
+    if not phase.is_archived:
+        return {"message": "Phase is already active.", "phase_id": phase.id}
+
+    # Publication validation
+    if payload.publish:
+        if not phase.title or not phase.title.strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Phase title is required for publishing.")
+        if not phase.duration_weeks or phase.duration_weeks < 1:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Phase duration must be at least 1 week for publishing.")
+
+    phase.is_archived = False
+    phase.is_published = payload.publish
+    phase.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="RESTORE_PHASE",
+        entity_type="curriculum_phase",
+        entity_id=phase.id,
+        details={
+            "domain_id": phase.domain_id,
+            "phase_number": phase.phase_number,
+            "title": phase.title,
+            "restored_as": "published" if payload.publish else "draft",
+        },
+    )
+    db.commit()
+
+    status_label = "published to students" if payload.publish else "restored as draft"
+    return {"message": f"Phase {phase.phase_number} {status_label} successfully.", "phase_id": phase.id}
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +558,7 @@ def delete_phase(
 def list_weeks(
     domain_id: int = Query(...),
     phase_number: Optional[int] = Query(None),
+    view: Optional[str] = Query(None, description="active | archived"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
@@ -425,15 +569,23 @@ def list_weeks(
     else:
         require_domain_admin_access(current_user, domain_id, db)
 
-    query = db.query(CurriculumWeek).filter(
-        CurriculumWeek.domain_id == domain_id,
-        CurriculumWeek.is_archived == False,
-    )
+    base_query = db.query(CurriculumWeek).filter(CurriculumWeek.domain_id == domain_id)
     if phase_number is not None:
-        query = query.filter(CurriculumWeek.phase_number == phase_number)
+        base_query = base_query.filter(CurriculumWeek.phase_number == phase_number)
 
     if current_user.role == UserRole.student:
-        query = query.filter(CurriculumWeek.is_published == True)
+        query = base_query.filter(CurriculumWeek.is_published == True, CurriculumWeek.is_archived == False)
+        active_count = query.count()
+        archived_count = 0
+    else:
+        active_count = base_query.filter(CurriculumWeek.is_archived == False).count()
+        archived_count = base_query.filter(CurriculumWeek.is_archived == True).count()
+        if view == "archived":
+            query = base_query.filter(CurriculumWeek.is_archived == True)
+        elif view == "all":
+            query = base_query
+        else:
+            query = base_query.filter(CurriculumWeek.is_archived == False)
 
     weeks = query.order_by(CurriculumWeek.phase_number, CurriculumWeek.week_number, CurriculumWeek.order_index).all()
 
@@ -458,6 +610,13 @@ def list_weeks(
             CurriculumResource.is_archived == False,
         ).count()
 
+        awarded_stars_count = db.query(StudentStarAward).filter(
+            StudentStarAward.domain_id == w.domain_id,
+            StudentStarAward.target_type == "week",
+            StudentStarAward.phase_number == w.phase_number,
+            StudentStarAward.week_number == w.week_number,
+        ).count()
+
         result.append({
             "id": w.id,
             "domain_id": w.domain_id,
@@ -469,13 +628,25 @@ def list_weeks(
             "learning_objectives": w.learning_objectives,
             "expected_outcomes": w.expected_outcomes,
             "completion_criteria": w.completion_criteria or [],
+            "star_award_enabled": bool(w.star_award_enabled),
+            "star_award_scale": w.star_award_scale or 5,
+            "star_award_criteria": w.star_award_criteria,
+            "awarded_stars_count": awarded_stars_count,
             "is_published": w.is_published,
+            "is_archived": w.is_archived,
             "order_index": w.order_index,
             "sessions_count": sessions_count,
             "tasks_count": tasks_count,
             "resources_count": resources_count,
         })
 
+    if view is not None:
+        return {
+            "items": result,
+            "total": len(result),
+            "active_count": active_count,
+            "archived_count": archived_count,
+        }
     return result
 
 
@@ -514,6 +685,10 @@ def create_week(
             detail=f"Week {week_num} already exists in Phase {week_data.phase_number} for this domain.",
         )
 
+    star_scale = week_data.star_award_scale if week_data.star_award_scale is not None else 5
+    if star_scale < 1 or star_scale > 5:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Star award scale must be between 1 and 5.")
+
     week = CurriculumWeek(
         phase_id=phase.id if phase else None,
         domain_id=week_data.domain_id,
@@ -524,6 +699,9 @@ def create_week(
         learning_objectives=week_data.learning_objectives,
         expected_outcomes=week_data.expected_outcomes,
         completion_criteria=week_data.completion_criteria or [],
+        star_award_enabled=bool(week_data.star_award_enabled),
+        star_award_scale=star_scale,
+        star_award_criteria=(week_data.star_award_criteria or "").strip() or None,
         is_published=week_data.is_published if week_data.is_published is not None else True,
         order_index=week_data.order_index or 0,
     )
@@ -554,6 +732,11 @@ def update_week(
     check_admin_domain_access(admin, week.domain_id, db)
 
     update_dict = week_data.dict(exclude_unset=True)
+    if "star_award_scale" in update_dict and update_dict["star_award_scale"] is not None:
+        if update_dict["star_award_scale"] < 1 or update_dict["star_award_scale"] > 5:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Star award scale must be between 1 and 5.")
+    if "star_award_criteria" in update_dict and update_dict["star_award_criteria"] is not None:
+        update_dict["star_award_criteria"] = update_dict["star_award_criteria"].strip() or None
     for key, value in update_dict.items():
         setattr(week, key, value)
 
@@ -570,7 +753,7 @@ def delete_week(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Archive a week."""
+    """Archive a week safely."""
     week = db.query(CurriculumWeek).filter(CurriculumWeek.id == week_id).first()
     if not week:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Week not found.")
@@ -579,9 +762,68 @@ def delete_week(
 
     week.is_archived = True
     week.is_published = False
+    week.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="ARCHIVE_WEEK",
+        entity_type="curriculum_week",
+        entity_id=week.id,
+        details={
+            "domain_id": week.domain_id,
+            "phase_number": week.phase_number,
+            "week_number": week.week_number,
+            "title": week.title,
+        },
+    )
     db.commit()
 
     return {"message": f"Week {week.week_number} archived successfully."}
+
+
+@router.post("/weeks/{week_id}/restore")
+def restore_week(
+    week_id: int,
+    payload: WeekRestoreRequest = WeekRestoreRequest(),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin restores an archived week as Draft (default) or Published (after publication validation)."""
+    week = db.query(CurriculumWeek).filter(CurriculumWeek.id == week_id).first()
+    if not week:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Week not found.")
+
+    check_admin_domain_access(admin, week.domain_id, db)
+
+    if not week.is_archived:
+        return {"message": "Week is already active.", "week_id": week.id}
+
+    # Publication validation
+    if payload.publish:
+        if not week.title or not week.title.strip():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Week title is required for publishing.")
+
+    week.is_archived = False
+    week.is_published = payload.publish
+    week.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="RESTORE_WEEK",
+        entity_type="curriculum_week",
+        entity_id=week.id,
+        details={
+            "domain_id": week.domain_id,
+            "phase_number": week.phase_number,
+            "week_number": week.week_number,
+            "title": week.title,
+            "restored_as": "published" if payload.publish else "draft",
+        },
+    )
+    db.commit()
+
+    status_label = "published to students" if payload.publish else "restored as draft"
+    return {"message": f"Week {week.week_number} {status_label} successfully.", "week_id": week.id}
 
 
 # ---------------------------------------------------------------------------
@@ -1273,99 +1515,158 @@ def delete_resource(
 # Project & Milestone Endpoints
 # ---------------------------------------------------------------------------
 
+def _serialize_project(proj: CurriculumProject, db: Session, current_user: User) -> dict:
+    """Serialize a CurriculumProject with milestones, submission counts, and optional student submission."""
+    my_submission = None
+    if current_user.role == UserRole.student:
+        sub = db.query(ProjectSubmission).filter(
+            ProjectSubmission.project_id == proj.id,
+            ProjectSubmission.student_id == current_user.id,
+        ).first()
+        if sub:
+            my_submission = {
+                "id": sub.id,
+                "status": sub.status.value,
+                "version": sub.version,
+                "score": sub.score,
+                "feedback": sub.feedback,
+                "repo_url": sub.repo_url,
+                "live_url": sub.live_url,
+                "submitted_at": sub.submitted_at.isoformat() if sub.submitted_at else None,
+            }
+
+    submissions_count = db.query(ProjectSubmission).filter(
+        ProjectSubmission.project_id == proj.id
+    ).count()
+    pending_reviews_count = db.query(ProjectSubmission).filter(
+        ProjectSubmission.project_id == proj.id,
+        ProjectSubmission.status.in_([ProjectStatus.submitted, ProjectStatus.under_review]),
+    ).count()
+
+    sorted_milestones = sorted(
+        proj.milestones or [],
+        key=lambda m: (m.milestone_number or 0, m.id or 0),
+    )
+    milestones = [
+        {
+            "id": m.id,
+            "project_id": m.project_id,
+            "milestone_number": m.milestone_number,
+            "title": m.title,
+            "instructions": m.instructions,
+            "deliverables": m.deliverables,
+            "due_date": m.due_date.isoformat() if m.due_date else None,
+            "is_mandatory": m.is_mandatory,
+        }
+        for m in sorted_milestones
+    ]
+
+    dom = proj.domain
+    return {
+        "id": proj.id,
+        "domain_id": proj.domain_id,
+        "domain_name": dom.name if dom else None,
+        "domain_code": dom.code if dom else None,
+        "phase_id": proj.phase_id,
+        "phase_number": proj.phase_number,
+        "week_number": proj.week_number,
+        "title": proj.title,
+        "problem_statement": proj.problem_statement,
+        "learning_objectives": proj.learning_objectives,
+        "difficulty": proj.difficulty,
+        "is_team_based": proj.is_team_based,
+        "required_technologies": proj.required_technologies or [],
+        "instructions": proj.instructions,
+        "deliverable_format": proj.deliverable_format,
+        "repo_url_required": proj.repo_url_required,
+        "deploy_url_required": proj.deploy_url_required,
+        "evaluation_rubric": proj.evaluation_rubric or {},
+        "deadline": proj.deadline.isoformat() if proj.deadline else None,
+        "associated_badge_id": proj.associated_badge_id,
+        "badge_name": proj.associated_badge.title if proj.associated_badge else None,
+        "badge_icon": proj.associated_badge.badge_icon if proj.associated_badge else None,
+        "is_published": proj.is_published,
+        "is_archived": bool(proj.is_archived),
+        "order_index": proj.order_index,
+        "milestones": milestones,
+        "submissions_count": submissions_count,
+        "pending_reviews_count": pending_reviews_count,
+        "can_delete": submissions_count == 0,
+        "my_submission": my_submission,
+        "created_at": proj.created_at.isoformat() if proj.created_at else None,
+        "updated_at": proj.updated_at.isoformat() if proj.updated_at else None,
+    }
+
+
 @router.get("/projects")
 def list_projects(
-    domain_id: int = Query(...),
+    domain_id: Optional[int] = Query(None),
     phase_number: Optional[int] = Query(None),
+    include_archived: bool = Query(False),
+    archived_only: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
-    """List projects for a domain and optional phase with strict domain isolation."""
-    if current_user.role == UserRole.student:
-        if domain_id not in get_student_enrolled_domain_ids(current_user, db):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
-    else:
-        require_domain_admin_access(current_user, domain_id, db)
+    """List projects across authorized domains (or a specific domain) with strict 4-role domain isolation."""
+    query = db.query(CurriculumProject)
 
-    query = db.query(CurriculumProject).filter(
-        CurriculumProject.domain_id == domain_id,
-        CurriculumProject.is_archived == False,
-    )
+    if current_user.role == UserRole.student:
+        enrolled_ids = get_student_enrolled_domain_ids(current_user, db)
+        if domain_id is not None:
+            if domain_id not in enrolled_ids:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
+            query = query.filter(CurriculumProject.domain_id == domain_id)
+        else:
+            if not enrolled_ids:
+                return []
+            query = query.filter(CurriculumProject.domain_id.in_(enrolled_ids))
+        query = query.filter(CurriculumProject.is_published == True, CurriculumProject.is_archived == False)
+    else:
+        auth_ids = get_authorized_domain_ids(current_user, db)
+        if domain_id is not None:
+            require_domain_admin_access(current_user, domain_id, db)
+            query = query.filter(CurriculumProject.domain_id == domain_id)
+        elif auth_ids is not None:
+            if not auth_ids:
+                return []
+            query = query.filter(CurriculumProject.domain_id.in_(auth_ids))
+
+        if archived_only:
+            query = query.filter(CurriculumProject.is_archived == True)
+        elif not include_archived:
+            query = query.filter(CurriculumProject.is_archived == False)
+
     if phase_number is not None:
         query = query.filter(CurriculumProject.phase_number == phase_number)
 
+    projects = query.order_by(
+        CurriculumProject.domain_id,
+        CurriculumProject.phase_number,
+        CurriculumProject.order_index,
+        CurriculumProject.id.desc(),
+    ).all()
+
+    return [_serialize_project(proj, db, current_user) for proj in projects]
+
+
+@router.get("/projects/{project_id}")
+def get_project_detail(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_active),
+):
+    """Retrieve a single capstone/milestone project with strict RBAC isolation."""
+    proj = db.query(CurriculumProject).filter(CurriculumProject.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
     if current_user.role == UserRole.student:
-        query = query.filter(CurriculumProject.is_published == True)
+        if proj.domain_id not in get_student_enrolled_domain_ids(current_user, db) or not proj.is_published or proj.is_archived:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view this project.")
+    else:
+        check_admin_domain_access(current_user, proj.domain_id, db)
 
-    projects = query.order_by(CurriculumProject.phase_number, CurriculumProject.order_index).all()
-
-    result = []
-    for proj in projects:
-        # Check student submission if student
-        my_submission = None
-        if current_user.role == UserRole.student:
-            sub = db.query(ProjectSubmission).filter(
-                ProjectSubmission.project_id == proj.id,
-                ProjectSubmission.student_id == current_user.id,
-            ).first()
-            if sub:
-                my_submission = {
-                    "id": sub.id,
-                    "status": sub.status.value,
-                    "version": sub.version,
-                    "score": sub.score,
-                    "feedback": sub.feedback,
-                    "repo_url": sub.repo_url,
-                    "live_url": sub.live_url,
-                    "submitted_at": sub.submitted_at.isoformat() if sub.submitted_at else None,
-                }
-
-        submissions_count = db.query(ProjectSubmission).filter(
-            ProjectSubmission.project_id == proj.id
-        ).count()
-
-        milestones = [
-            {
-                "id": m.id,
-                "milestone_number": m.milestone_number,
-                "title": m.title,
-                "instructions": m.instructions,
-                "deliverables": m.deliverables,
-                "due_date": m.due_date.isoformat() if m.due_date else None,
-                "is_mandatory": m.is_mandatory,
-            }
-            for m in proj.milestones
-        ]
-
-        result.append({
-            "id": proj.id,
-            "domain_id": proj.domain_id,
-            "phase_id": proj.phase_id,
-            "phase_number": proj.phase_number,
-            "week_number": proj.week_number,
-            "title": proj.title,
-            "problem_statement": proj.problem_statement,
-            "learning_objectives": proj.learning_objectives,
-            "difficulty": proj.difficulty,
-            "is_team_based": proj.is_team_based,
-            "required_technologies": proj.required_technologies or [],
-            "instructions": proj.instructions,
-            "deliverable_format": proj.deliverable_format,
-            "repo_url_required": proj.repo_url_required,
-            "deploy_url_required": proj.deploy_url_required,
-            "evaluation_rubric": proj.evaluation_rubric or {},
-            "deadline": proj.deadline.isoformat() if proj.deadline else None,
-            "associated_badge_id": proj.associated_badge_id,
-            "badge_name": proj.associated_badge.title if proj.associated_badge else None,
-            "badge_icon": proj.associated_badge.badge_icon if proj.associated_badge else None,
-            "is_published": proj.is_published,
-            "order_index": proj.order_index,
-            "milestones": milestones,
-            "submissions_count": submissions_count,
-            "my_submission": my_submission,
-        })
-
-    return result
+    return _serialize_project(proj, db, current_user)
 
 
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
@@ -1374,8 +1675,17 @@ def create_project(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Admin creates a practical capstone or milestone project."""
+    """Admin creates a practical capstone or milestone project directly."""
     check_admin_domain_access(admin, proj_data.domain_id, db)
+
+    clean_title = (proj_data.title or "").strip()
+    if not clean_title:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Project title is required.")
+
+    if proj_data.phase_number is None or proj_data.phase_number < 1:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Curriculum Phase number is required for capstone projects.")
+    if proj_data.week_number is None or proj_data.week_number < 1:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Curriculum Week number is required for capstone projects.")
 
     phase = db.query(CurriculumPhase).filter(
         CurriculumPhase.domain_id == proj_data.domain_id,
@@ -1387,7 +1697,7 @@ def create_project(
         phase_id=phase.id if phase else None,
         phase_number=proj_data.phase_number,
         week_number=proj_data.week_number,
-        title=proj_data.title.strip(),
+        title=clean_title,
         problem_statement=proj_data.problem_statement,
         learning_objectives=proj_data.learning_objectives,
         difficulty=proj_data.difficulty or "intermediate",
@@ -1400,14 +1710,23 @@ def create_project(
         evaluation_rubric=proj_data.evaluation_rubric or {},
         deadline=proj_data.deadline,
         associated_badge_id=proj_data.associated_badge_id,
-        is_published=proj_data.is_published if proj_data.is_published is not None else True,
+        is_published=proj_data.is_published if proj_data.is_published is not None else False,
         order_index=proj_data.order_index or 0,
     )
     db.add(project)
+    db.flush()
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="CREATE_PROJECT",
+        entity_type="curriculum_project",
+        entity_id=project.id,
+        details={"title": project.title, "domain_id": project.domain_id, "phase_number": project.phase_number, "is_published": project.is_published},
+    )
     db.commit()
     db.refresh(project)
 
-    return {"message": "Project created successfully.", "project_id": project.id}
+    return {"message": "Project created successfully.", "project_id": project.id, "project": _serialize_project(project, db, admin)}
 
 
 @router.put("/projects/{project_id}")
@@ -1417,7 +1736,7 @@ def update_project(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Admin updates project configuration."""
+    """Admin updates project configuration without resetting existing milestones or student submissions."""
     project = db.query(CurriculumProject).filter(CurriculumProject.id == project_id).first()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
@@ -1425,34 +1744,125 @@ def update_project(
     check_admin_domain_access(admin, project.domain_id, db)
 
     update_dict = proj_data.dict(exclude_unset=True)
+    if "title" in update_dict and update_dict["title"] is not None:
+        clean_title = update_dict["title"].strip()
+        if not clean_title:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Project title cannot be empty.")
+        update_dict["title"] = clean_title
+
+    if "phase_number" in update_dict and update_dict["phase_number"] is not None:
+        if update_dict["phase_number"] < 1:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Curriculum Phase number must be >= 1.")
+        phase = db.query(CurriculumPhase).filter(
+            CurriculumPhase.domain_id == project.domain_id,
+            CurriculumPhase.phase_number == update_dict["phase_number"],
+        ).first()
+        project.phase_id = phase.id if phase else None
+
+    if "week_number" in update_dict and update_dict["week_number"] is not None:
+        if update_dict["week_number"] < 1:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Curriculum Week number must be >= 1.")
+
     for key, value in update_dict.items():
         setattr(project, key, value)
 
     project.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="UPDATE_PROJECT",
+        entity_type="curriculum_project",
+        entity_id=project.id,
+        details={"title": project.title, "domain_id": project.domain_id, "is_published": project.is_published},
+    )
     db.commit()
     db.refresh(project)
 
-    return {"message": "Project updated successfully.", "project_id": project.id}
+    return {"message": "Project updated successfully.", "project_id": project.id, "project": _serialize_project(project, db, admin)}
+
+
+@router.post("/projects/{project_id}/restore")
+def restore_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin restores an archived project as Draft while preserving all milestones and submissions."""
+    project = db.query(CurriculumProject).filter(CurriculumProject.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    check_admin_domain_access(admin, project.domain_id, db)
+
+    if not project.is_archived:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Project is already active.")
+
+    project.is_archived = False
+    project.is_published = False
+    project.updated_at = datetime.now(timezone.utc)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="RESTORE_PROJECT",
+        entity_type="curriculum_project",
+        entity_id=project.id,
+        details={"title": project.title, "domain_id": project.domain_id},
+    )
+    db.commit()
+    db.refresh(project)
+    return {"message": "Project restored as draft.", "project_id": project.id, "project": _serialize_project(project, db, admin)}
 
 
 @router.delete("/projects/{project_id}")
 def delete_project(
     project_id: int,
+    permanent: bool = Query(False),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Archive a project."""
+    """Archive a project by default, or permanently delete ONLY when it has zero student submissions."""
     project = db.query(CurriculumProject).filter(CurriculumProject.id == project_id).first()
     if not project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
     check_admin_domain_access(admin, project.domain_id, db)
 
-    project.is_archived = True
-    project.is_published = False
-    db.commit()
+    if not permanent:
+        project.is_archived = True
+        project.is_published = False
+        project.updated_at = datetime.now(timezone.utc)
+        log_audit(
+            db,
+            actor_id=admin.id,
+            action="ARCHIVE_PROJECT",
+            entity_type="curriculum_project",
+            entity_id=project.id,
+            details={"title": project.title, "domain_id": project.domain_id},
+        )
+        db.commit()
+        return {"message": "Project archived safely (historical submissions and milestones preserved)."}
 
-    return {"message": "Project archived successfully."}
+    submissions_count = db.query(ProjectSubmission).filter(
+        ProjectSubmission.project_id == project.id
+    ).count()
+    if submissions_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot permanently delete a project with student submissions. Archive it instead to preserve student history.",
+        )
+
+    title_copy = project.title
+    domain_id_copy = project.domain_id
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="DELETE_PROJECT_PERMANENT",
+        entity_type="curriculum_project",
+        entity_id=project.id,
+        details={"title": title_copy, "domain_id": domain_id_copy},
+    )
+    db.delete(project)
+    db.commit()
+    return {"message": "Project permanently deleted."}
 
 
 @router.post("/projects/{project_id}/milestones", status_code=status.HTTP_201_CREATED)
@@ -1469,20 +1879,148 @@ def add_project_milestone(
 
     check_admin_domain_access(admin, project.domain_id, db)
 
+    clean_title = (milestone_data.title or "").strip()
+    if not clean_title:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Milestone title is required.")
+
     milestone = ProjectMilestone(
         project_id=project.id,
         milestone_number=milestone_data.milestone_number,
-        title=milestone_data.title.strip(),
+        title=clean_title,
         instructions=milestone_data.instructions,
         deliverables=milestone_data.deliverables,
         due_date=milestone_data.due_date,
         is_mandatory=milestone_data.is_mandatory if milestone_data.is_mandatory is not None else True,
     )
     db.add(milestone)
+    db.flush()
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="ADD_PROJECT_MILESTONE",
+        entity_type="project_milestone",
+        entity_id=milestone.id,
+        details={"project_id": project.id, "title": milestone.title, "milestone_number": milestone.milestone_number},
+    )
     db.commit()
     db.refresh(milestone)
 
     return {"message": "Milestone added successfully.", "milestone_id": milestone.id}
+
+
+@router.put("/milestones/{milestone_id}")
+def update_project_milestone(
+    milestone_id: int,
+    milestone_data: MilestoneUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin edits an existing project milestone checkpoint."""
+    milestone = db.query(ProjectMilestone).filter(ProjectMilestone.id == milestone_id).first()
+    if not milestone:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Milestone not found.")
+
+    project = milestone.project
+    check_admin_domain_access(admin, project.domain_id, db)
+
+    update_dict = milestone_data.dict(exclude_unset=True)
+    if "title" in update_dict and update_dict["title"] is not None:
+        clean_title = update_dict["title"].strip()
+        if not clean_title:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Milestone title cannot be empty.")
+        update_dict["title"] = clean_title
+
+    for key, value in update_dict.items():
+        setattr(milestone, key, value)
+
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="UPDATE_PROJECT_MILESTONE",
+        entity_type="project_milestone",
+        entity_id=milestone.id,
+        details={"project_id": project.id, "title": milestone.title},
+    )
+    db.commit()
+    db.refresh(milestone)
+    return {"message": "Milestone updated successfully.", "milestone_id": milestone.id}
+
+
+@router.delete("/milestones/{milestone_id}")
+def delete_project_milestone(
+    milestone_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin removes a milestone checkpoint from a project."""
+    milestone = db.query(ProjectMilestone).filter(ProjectMilestone.id == milestone_id).first()
+    if not milestone:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Milestone not found.")
+
+    project = milestone.project
+    check_admin_domain_access(admin, project.domain_id, db)
+
+    title_copy = milestone.title
+    proj_id_copy = project.id
+    db.delete(milestone)
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="DELETE_PROJECT_MILESTONE",
+        entity_type="project_milestone",
+        entity_id=milestone_id,
+        details={"project_id": proj_id_copy, "title": title_copy},
+    )
+    db.commit()
+    return {"message": "Milestone deleted successfully."}
+
+
+@router.get("/projects/{project_id}/submissions")
+def list_project_submissions_admin(
+    project_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Authorized Admin lists student submissions for a project to inspect and evaluate deliverables."""
+    project = db.query(CurriculumProject).filter(CurriculumProject.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    check_admin_domain_access(admin, project.domain_id, db)
+
+    subs = (
+        db.query(ProjectSubmission)
+        .filter(ProjectSubmission.project_id == project.id)
+        .order_by(ProjectSubmission.submitted_at.desc())
+        .all()
+    )
+
+    items = []
+    for sub in subs:
+        stu = sub.student
+        sp = stu.student_profile if stu else None
+        rev = sub.reviewer
+        items.append({
+            "id": sub.id,
+            "project_id": sub.project_id,
+            "student_id": sub.student_id,
+            "student_name": sp.full_name if sp else (stu.full_name if stu and stu.full_name else (stu.email.split("@")[0] if stu else "Student")),
+            "student_email": stu.email if stu else None,
+            "student_reg_id": sp.student_id if sp else None,
+            "student_avatar_url": stu.avatar_url if stu else None,
+            "repo_url": sub.repo_url,
+            "live_url": sub.live_url,
+            "deliverable_text": sub.deliverable_text,
+            "status": sub.status.value,
+            "version": sub.version,
+            "score": sub.score,
+            "feedback": sub.feedback,
+            "reviewer_name": rev.display_name if rev else None,
+            "submitted_at": sub.submitted_at.isoformat() if sub.submitted_at else None,
+            "reviewed_at": sub.reviewed_at.isoformat() if sub.reviewed_at else None,
+        })
+
+    return {"items": items, "total": len(items)}
 
 
 # ---------------------------------------------------------------------------
@@ -1626,6 +2164,14 @@ def review_project_submission(
             )
             db.add(student_badge)
 
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="REVIEW_PROJECT_SUBMISSION",
+        entity_type="project_submission",
+        entity_id=sub.id,
+        details={"project_id": sub.project_id, "student_id": sub.student_id, "status": new_status.value, "score": review_data.score},
+    )
     db.commit()
     db.refresh(sub)
 
@@ -1747,6 +2293,20 @@ def get_student_journey(
     projects_by_phase: Dict[int, List[CurriculumProject]] = {}
     for p in projects:
         projects_by_phase.setdefault(p.phase_number, []).append(p)
+
+    # Fetch the logged-in student's earned Phase/Week star awards in this domain (read-only)
+    student_phase_stars: Dict[int, StudentStarAward] = {}
+    student_week_stars: Dict[tuple, StudentStarAward] = {}
+    if current_user.role == UserRole.student:
+        my_star_rows = db.query(StudentStarAward).filter(
+            StudentStarAward.student_id == current_user.id,
+            StudentStarAward.domain_id == domain_id,
+        ).all()
+        for sa in my_star_rows:
+            if sa.target_type == "phase":
+                student_phase_stars[sa.phase_number] = sa
+            elif sa.target_type == "week" and sa.week_number is not None:
+                student_week_stars[(sa.phase_number, sa.week_number)] = sa
 
     # Build response hierarchy
     phase_list = []
@@ -1906,6 +2466,7 @@ def get_student_journey(
                         "source": "session",
                     })
 
+            wk_star = student_week_stars.get((p.phase_number, w.week_number))
             week_list.append({
                 "id": w.id,
                 "week_number": w.week_number,
@@ -1914,6 +2475,20 @@ def get_student_journey(
                 "learning_objectives": w.learning_objectives,
                 "expected_outcomes": w.expected_outcomes,
                 "completion_criteria": w.completion_criteria or [],
+                "star_award_config": {
+                    "enabled": bool(w.star_award_enabled),
+                    "scale": w.star_award_scale or 5,
+                    "criteria": w.star_award_criteria,
+                },
+                "earned_star_award": {
+                    "id": wk_star.id,
+                    "stars": wk_star.stars,
+                    "reason": wk_star.reason,
+                    "awarded_at": wk_star.awarded_at.isoformat() if wk_star.awarded_at else None,
+                    "updated_at": wk_star.updated_at.isoformat() if wk_star.updated_at else None,
+                    "awarded_by_name": wk_star.awarded_by_user.display_name if wk_star.awarded_by_user else None,
+                    "student_seen_at": wk_star.student_seen_at.isoformat() if wk_star.student_seen_at else None,
+                } if wk_star else None,
                 "sessions": session_items,
                 "resources": resource_items,
                 "tasks": task_items,
@@ -1978,6 +2553,7 @@ def get_student_journey(
         )
         previous_phase_completed = is_completed
 
+        ph_star = student_phase_stars.get(p.phase_number)
         phase_list.append({
             "id": p.id,
             "phase_number": p.phase_number,
@@ -1989,6 +2565,20 @@ def get_student_journey(
             "completion_requirements": p.completion_requirements or {},
             "badge_name": p.associated_badge.title if p.associated_badge else None,
             "badge_icon": p.associated_badge.badge_icon if p.associated_badge else None,
+            "star_award_config": {
+                "enabled": bool(p.star_award_enabled),
+                "scale": p.star_award_scale or 5,
+                "criteria": p.star_award_criteria,
+            },
+            "earned_star_award": {
+                "id": ph_star.id,
+                "stars": ph_star.stars,
+                "reason": ph_star.reason,
+                "awarded_at": ph_star.awarded_at.isoformat() if ph_star.awarded_at else None,
+                "updated_at": ph_star.updated_at.isoformat() if ph_star.updated_at else None,
+                "awarded_by_name": ph_star.awarded_by_user.display_name if ph_star.awarded_by_user else None,
+                "student_seen_at": ph_star.student_seen_at.isoformat() if ph_star.student_seen_at else None,
+            } if ph_star else None,
             "is_unlocked": is_unlocked,
             "is_completed": is_completed,
             "progress_percent": int((phase_completed_tasks / phase_total_tasks) * 100) if phase_total_tasks > 0 else 0,
@@ -2083,3 +2673,381 @@ def admin_unlock_override(
         "student_id": req.student_id,
         "phase_number": req.phase_number,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase & Week Star Awards (Admin-Controlled Recognition, 1-5 Stars)
+# Strictly separate from completion tracking, task approval, and badges.
+# ---------------------------------------------------------------------------
+
+def _serialize_star_award(award: StudentStarAward) -> dict:
+    stu = award.student
+    sp = stu.student_profile if stu else None
+    dom = award.domain
+    awarder = award.awarded_by_user
+    updater = award.updated_by_user
+    return {
+        "id": award.id,
+        "student_id": award.student_id,
+        "student_name": (
+            sp.full_name
+            if sp and sp.full_name
+            else (stu.full_name if stu and stu.full_name else (stu.email.split("@")[0] if stu else "Student"))
+        ),
+        "student_email": stu.email if stu else None,
+        "student_reg_id": sp.student_id if sp else None,
+        "domain_id": award.domain_id,
+        "domain_name": dom.name if dom else None,
+        "domain_code": dom.code if dom else None,
+        "target_type": award.target_type,
+        "phase_id": award.phase_id,
+        "week_id": award.week_id,
+        "phase_number": award.phase_number,
+        "week_number": award.week_number,
+        "target_title": award.target_title_snapshot,
+        "stars": award.stars,
+        "reason": award.reason,
+        "awarded_by": award.awarded_by,
+        "awarded_by_name": awarder.display_name if awarder else None,
+        "awarded_at": award.awarded_at.isoformat() if award.awarded_at else None,
+        "updated_by": award.updated_by,
+        "updated_by_name": updater.display_name if updater else None,
+        "updated_at": award.updated_at.isoformat() if award.updated_at else None,
+        "student_seen_at": award.student_seen_at.isoformat() if award.student_seen_at else None,
+        "is_unseen": award.student_seen_at is None,
+    }
+
+
+@router.get("/star-awards/my")
+def list_my_star_awards(
+    domain_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_active),
+):
+    """Logged-in student retrieves ONLY their own Phase/Week star awards across enrolled domains."""
+    if current_user.role != UserRole.student:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This endpoint is for student accounts only.",
+        )
+
+    enrolled_ids = get_student_enrolled_domain_ids(current_user, db)
+    if not enrolled_ids:
+        return {"items": [], "total_stars": 0, "unseen_count": 0}
+
+    q = db.query(StudentStarAward).filter(
+        StudentStarAward.student_id == current_user.id,
+        StudentStarAward.domain_id.in_(enrolled_ids),
+    )
+    if domain_id is not None:
+        if domain_id not in enrolled_ids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not enrolled in this domain.")
+        q = q.filter(StudentStarAward.domain_id == domain_id)
+
+    rows = q.order_by(StudentStarAward.awarded_at.desc(), StudentStarAward.id.desc()).all()
+    items = [_serialize_star_award(r) for r in rows]
+    total_stars = sum(r.stars for r in rows)
+    unseen_count = sum(1 for r in rows if r.student_seen_at is None)
+    return {
+        "items": items,
+        "total_stars": total_stars,
+        "unseen_count": unseen_count,
+    }
+
+
+@router.post("/star-awards/{award_id}/mark-seen")
+def mark_star_award_seen(
+    award_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_active),
+):
+    """Student acknowledges a star award notification without hiding it from achievement history."""
+    if current_user.role != UserRole.student:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only students can mark their own achievement notifications as seen.")
+
+    award = db.query(StudentStarAward).filter(StudentStarAward.id == award_id).first()
+    if not award:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Star award not found.")
+    if award.student_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only access your own achievements.")
+
+    if award.student_seen_at is None:
+        award.student_seen_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(award)
+
+    return {"message": "Achievement notification acknowledged.", "award": _serialize_star_award(award)}
+
+
+@router.get("/star-awards")
+def list_star_awards_admin(
+    domain_id: Optional[int] = Query(None),
+    student_id: Optional[int] = Query(None),
+    target_type: Optional[str] = Query(None),
+    phase_number: Optional[int] = Query(None),
+    week_number: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Authorized Admin lists Phase/Week star awards with strict domain isolation (fail-closed)."""
+    auth_ids = get_authorized_domain_ids(admin, db)
+    q = db.query(StudentStarAward)
+
+    if domain_id is not None:
+        require_domain_admin_access(admin, domain_id, db)
+        q = q.filter(StudentStarAward.domain_id == domain_id)
+    elif auth_ids is not None:
+        if not auth_ids:
+            return {"items": [], "total": 0}
+        q = q.filter(StudentStarAward.domain_id.in_(auth_ids))
+
+    if student_id is not None:
+        q = q.filter(StudentStarAward.student_id == student_id)
+    if target_type in ("phase", "week"):
+        q = q.filter(StudentStarAward.target_type == target_type)
+    if phase_number is not None:
+        q = q.filter(StudentStarAward.phase_number == phase_number)
+    if week_number is not None:
+        q = q.filter(StudentStarAward.week_number == week_number)
+
+    rows = q.order_by(StudentStarAward.awarded_at.desc(), StudentStarAward.id.desc()).all()
+    items = [_serialize_star_award(r) for r in rows]
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/star-awards", status_code=status.HTTP_201_CREATED)
+def award_stars_to_student(
+    req: StarAwardCreate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin manually awards 1-5 stars to an enrolled student for a Phase or Week.
+    Never modifies completion status, task approvals, progress percentages, or badges.
+    """
+    check_admin_domain_access(admin, req.domain_id, db)
+
+    target_type = (req.target_type or "").strip().lower()
+    if target_type not in ("phase", "week"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_type must be 'phase' or 'week'.")
+
+    if req.stars < 1 or req.stars > 5:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Stars must be an integer between 1 and 5.")
+
+    student = db.query(User).filter(User.id == req.student_id, User.role == UserRole.student).first()
+    if not student:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    enrolled = db.query(DomainMembership).filter(
+        DomainMembership.user_id == student.id,
+        DomainMembership.domain_id == req.domain_id,
+        DomainMembership.status == MembershipStatus.active,
+    ).first()
+    if not enrolled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Student is not actively enrolled in this technical domain.",
+        )
+
+    phase_obj = None
+    week_obj = None
+    if target_type == "phase":
+        if req.phase_id is not None:
+            phase_obj = db.query(CurriculumPhase).filter(
+                CurriculumPhase.id == req.phase_id,
+                CurriculumPhase.domain_id == req.domain_id,
+                CurriculumPhase.is_archived == False,
+            ).first()
+        elif req.phase_number is not None:
+            phase_obj = db.query(CurriculumPhase).filter(
+                CurriculumPhase.domain_id == req.domain_id,
+                CurriculumPhase.phase_number == req.phase_number,
+                CurriculumPhase.is_archived == False,
+            ).first()
+        if not phase_obj:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target Phase not found in this domain.")
+        resolved_phase_num = phase_obj.phase_number
+        resolved_week_num = None
+        target_title = f"Phase {phase_obj.phase_number}: {phase_obj.title}"
+        max_scale = phase_obj.star_award_scale or 5
+    else:
+        if req.week_id is not None:
+            week_obj = db.query(CurriculumWeek).filter(
+                CurriculumWeek.id == req.week_id,
+                CurriculumWeek.domain_id == req.domain_id,
+                CurriculumWeek.is_archived == False,
+            ).first()
+        elif req.phase_number is not None and req.week_number is not None:
+            week_obj = db.query(CurriculumWeek).filter(
+                CurriculumWeek.domain_id == req.domain_id,
+                CurriculumWeek.phase_number == req.phase_number,
+                CurriculumWeek.week_number == req.week_number,
+                CurriculumWeek.is_archived == False,
+            ).first()
+        if not week_obj:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target Week not found in this domain.")
+        resolved_phase_num = week_obj.phase_number
+        resolved_week_num = week_obj.week_number
+        target_title = f"Phase {week_obj.phase_number} · Week {week_obj.week_number}: {week_obj.title}"
+        max_scale = week_obj.star_award_scale or 5
+
+    if req.stars > max_scale:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Stars ({req.stars}) exceed the configured maximum scale ({max_scale}) for this {target_type}.",
+        )
+
+    clean_reason = (req.reason or "").strip() or None
+    now = datetime.now(timezone.utc)
+
+    # Canonical uniqueness check per (student, domain, target_type, phase_number, week_number)
+    existing_q = db.query(StudentStarAward).filter(
+        StudentStarAward.student_id == student.id,
+        StudentStarAward.domain_id == req.domain_id,
+        StudentStarAward.target_type == target_type,
+        StudentStarAward.phase_number == resolved_phase_num,
+    )
+    if target_type == "phase":
+        existing_q = existing_q.filter(StudentStarAward.week_number.is_(None))
+    else:
+        existing_q = existing_q.filter(StudentStarAward.week_number == resolved_week_num)
+    existing = existing_q.first()
+
+    if existing:
+        prev_stars = existing.stars
+        prev_reason = existing.reason
+        existing.stars = req.stars
+        existing.reason = clean_reason
+        existing.target_title_snapshot = target_title
+        existing.phase_id = phase_obj.id if phase_obj else (week_obj.phase_id if week_obj else existing.phase_id)
+        existing.week_id = week_obj.id if week_obj else None
+        existing.updated_by = admin.id
+        existing.updated_at = now
+        existing.student_seen_at = None  # Notify student of updated star award
+        log_audit(
+            db,
+            actor_id=admin.id,
+            action="UPDATE_STAR_AWARD",
+            entity_type="student_star_award",
+            entity_id=existing.id,
+            details={
+                "student_id": student.id,
+                "domain_id": req.domain_id,
+                "target_type": target_type,
+                "phase_number": resolved_phase_num,
+                "week_number": resolved_week_num,
+                "previous_stars": prev_stars,
+                "new_stars": req.stars,
+                "previous_reason": prev_reason,
+                "new_reason": clean_reason,
+            },
+        )
+        db.commit()
+        db.refresh(existing)
+        return {
+            "message": "Existing star award updated with audit trail.",
+            "updated": True,
+            "award": _serialize_star_award(existing),
+        }
+
+    award = StudentStarAward(
+        student_id=student.id,
+        domain_id=req.domain_id,
+        target_type=target_type,
+        phase_id=phase_obj.id if phase_obj else (week_obj.phase_id if week_obj else None),
+        week_id=week_obj.id if week_obj else None,
+        phase_number=resolved_phase_num,
+        week_number=resolved_week_num,
+        target_title_snapshot=target_title,
+        stars=req.stars,
+        reason=clean_reason,
+        awarded_by=admin.id,
+        awarded_at=now,
+    )
+    db.add(award)
+    db.flush()
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="AWARD_STARS",
+        entity_type="student_star_award",
+        entity_id=award.id,
+        details={
+            "student_id": student.id,
+            "domain_id": req.domain_id,
+            "target_type": target_type,
+            "phase_number": resolved_phase_num,
+            "week_number": resolved_week_num,
+            "stars": req.stars,
+            "reason": clean_reason,
+        },
+    )
+    db.commit()
+    db.refresh(award)
+    return {
+        "message": f"Awarded {award.stars} star(s) successfully.",
+        "updated": False,
+        "award": _serialize_star_award(award),
+    }
+
+
+@router.put("/star-awards/{award_id}")
+def update_star_award(
+    award_id: int,
+    req: StarAwardUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Authorized Admin corrects an existing star award while preserving full before/after audit trail."""
+    award = db.query(StudentStarAward).filter(StudentStarAward.id == award_id).first()
+    if not award:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Star award not found.")
+
+    check_admin_domain_access(admin, award.domain_id, db)
+
+    prev_stars = award.stars
+    prev_reason = award.reason
+
+    if req.stars is not None:
+        if req.stars < 1 or req.stars > 5:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Stars must be an integer between 1 and 5.")
+        # Respect configured target scale if target still exists
+        max_scale = 5
+        if award.target_type == "phase" and award.phase and award.phase.star_award_scale:
+            max_scale = award.phase.star_award_scale
+        elif award.target_type == "week" and award.week and award.week.star_award_scale:
+            max_scale = award.week.star_award_scale
+        if req.stars > max_scale:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Stars ({req.stars}) exceed configured maximum scale ({max_scale}).",
+            )
+        award.stars = req.stars
+
+    if req.reason is not None:
+        award.reason = req.reason.strip() or None
+
+    award.updated_by = admin.id
+    award.updated_at = datetime.now(timezone.utc)
+    award.student_seen_at = None
+
+    log_audit(
+        db,
+        actor_id=admin.id,
+        action="UPDATE_STAR_AWARD",
+        entity_type="student_star_award",
+        entity_id=award.id,
+        details={
+            "student_id": award.student_id,
+            "domain_id": award.domain_id,
+            "target_type": award.target_type,
+            "phase_number": award.phase_number,
+            "week_number": award.week_number,
+            "previous_stars": prev_stars,
+            "new_stars": award.stars,
+            "previous_reason": prev_reason,
+            "new_reason": award.reason,
+        },
+    )
+    db.commit()
+    db.refresh(award)
+    return {"message": "Star award updated with audit record.", "award": _serialize_star_award(award)}

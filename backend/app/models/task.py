@@ -43,6 +43,9 @@ class Task(Base):
     status = Column(Enum(TaskStatus), nullable=False, default=TaskStatus.not_started)
     assignment_type = Column(Enum(AssignmentType), nullable=False, default=AssignmentType.individual)
     requirement_doc_name = Column(String(255), nullable=True)
+    requirement_doc_stored_path = Column(String(500), nullable=True)
+    requirement_doc_mime_type = Column(String(100), nullable=True)
+    requirement_doc_size_bytes = Column(Integer, nullable=True)
     checklist = Column(JSON, nullable=True, default=list)  # list of {"id": int, "text": str, "completed": bool}
     phase_number = Column(Integer, default=1, nullable=False)
     week_number = Column(Integer, default=1, nullable=False)

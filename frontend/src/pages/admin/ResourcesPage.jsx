@@ -293,7 +293,7 @@ export const ResourcesPage = () => {
       curriculumAPI.listPhases({ domain_id: did, include_unpublished: true }).catch(() => ({ data: [] })),
       sessionsAPI.list({ domain_id: did }).catch(() => ({ data: { items: [] } })),
     ]).then(([phRes, sessRes]) => {
-      setDomainPhases(phRes.data || []);
+      setDomainPhases(Array.isArray(phRes.data) ? phRes.data : phRes.data?.items || []);
       setDomainSessions(sessRes.data?.items || []);
     });
   }, [drawerOpen, formState.domain_id]);
@@ -307,7 +307,7 @@ export const ResourcesPage = () => {
     }
     curriculumAPI
       .listWeeks({ domain_id: did, phase_number: pnum })
-      .then((res) => setDomainWeeks(res.data || []))
+      .then((res) => setDomainWeeks(Array.isArray(res.data) ? res.data : res.data?.items || []))
       .catch(() => setDomainWeeks([]));
   }, [drawerOpen, formState.domain_id, formState.phase_number]);
 

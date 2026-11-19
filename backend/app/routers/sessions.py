@@ -262,6 +262,7 @@ def list_sessions(
     phase_number: Optional[int] = Query(None),
     week_number: Optional[int] = Query(None),
     include_archived: bool = Query(False),
+    archived_only: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
@@ -271,6 +272,9 @@ def list_sessions(
         query = query.filter(LearningSession.phase_number == phase_number)
     if week_number is not None:
         query = query.filter(LearningSession.week_number == week_number)
+
+    active_count = 0
+    archived_count = 0
 
     if current_user.role == UserRole.student:
         enrolled_domain_ids = [
@@ -294,14 +298,21 @@ def list_sessions(
 
         query = query.filter(LearningSession.is_published == True, LearningSession.is_archived == False)
     else:
-        if not include_archived:
-            query = query.filter(LearningSession.is_archived == False)
         auth_ids = get_authorized_domain_ids(current_user, db)
         if domain_id is not None:
             require_domain_admin_access(current_user, domain_id, db)
             query = query.filter(LearningSession.domain_id == domain_id)
         elif auth_ids is not None:
             query = query.filter(LearningSession.domain_id.in_(auth_ids)) if auth_ids else query.filter(LearningSession.id == -1)
+
+        # Compute accurate scoped counts before applying active/archived view filter
+        active_count = query.filter(LearningSession.is_archived == False).count()
+        archived_count = query.filter(LearningSession.is_archived == True).count()
+
+        if archived_only:
+            query = query.filter(LearningSession.is_archived == True)
+        elif not include_archived:
+            query = query.filter(LearningSession.is_archived == False)
 
     sessions = query.order_by(
         LearningSession.phase_number.asc(),
@@ -339,13 +350,16 @@ def list_sessions(
                 r for r in normalized_resources
                 if r.get("status") == "published" and r.get("is_published") is not False and not r.get("is_archived", False)
             ]
-        elif not include_archived:
+        elif not include_archived and not archived_only:
             visible_resources = [
                 r for r in normalized_resources
                 if not r.get("is_archived", False)
             ]
         else:
-            visible_resources = normalized_resources
+            visible_resources = [
+                r for r in normalized_resources
+                if not r.get("is_archived", False)
+            ] if archived_only else normalized_resources
 
         total_attached_resources = len(visible_resources) + curr_res_counts.get(s.id, 0)
 
@@ -370,11 +384,20 @@ def list_sessions(
             "resources_count": total_attached_resources,
             "meeting_link": s.meeting_link,
             "is_published": s.is_published,
+            "is_archived": bool(s.is_archived),
             "created_at": s.created_at.isoformat() if s.created_at else None,
             "updated_at": s.updated_at.isoformat() if s.updated_at else None,
         })
 
-    return {"items": items, "total": len(items)}
+    if current_user.role == UserRole.student:
+        active_count = len(items)
+
+    return {
+        "items": items,
+        "total": len(items),
+        "active_count": active_count,
+        "archived_count": archived_count,
+    }
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -559,31 +582,180 @@ def update_session(
     return {"message": "Session updated successfully", "id": session_obj.id}
 
 
-@router.delete("/{session_id}")
-def delete_session(
+class SessionRestoreRequest(BaseModel):
+    publish: bool = False
+
+
+@router.post("/{session_id}/restore")
+def restore_session(
     session_id: int,
+    req: Optional[SessionRestoreRequest] = None,
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Domain Admin archives a session safely (preserving linked tasks and historical resources)."""
+    """Authorized Admin restores an archived learning session without losing resources or linked tasks.
+    Defaults to Draft (is_published=False) unless publish=True is explicitly requested.
+    """
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
     check_admin_domain_access(admin_user, session_obj.domain_id, db)
 
-    session_obj.is_archived = True
-    session_obj.is_published = False
+    if not session_obj.is_archived:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This session is already active and not archived.",
+        )
+
+    # Prevent duplicate active session numbers in the same (domain, phase, week)
+    conflict = db.query(LearningSession).filter(
+        LearningSession.domain_id == session_obj.domain_id,
+        LearningSession.phase_number == session_obj.phase_number,
+        LearningSession.week_number == session_obj.week_number,
+        LearningSession.session_number == session_obj.session_number,
+        LearningSession.is_archived == False,
+        LearningSession.id != session_id,
+    ).first()
+    if conflict:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot restore: Active Session {session_obj.session_number} already exists for "
+                f"Phase {session_obj.phase_number}, Week {session_obj.week_number} in this domain."
+            ),
+        )
+
+    should_publish = bool(req.publish) if req is not None else False
+    session_obj.is_archived = False
+    session_obj.is_published = should_publish
+
+    active_res_count = sum(
+        1 for r in (session_obj.resources or [])
+        if isinstance(r, dict) and not r.get("is_archived", False)
+    )
     log_audit(
         db,
         actor_id=admin_user.id,
-        action="ARCHIVE_SESSION",
+        action="RESTORE_SESSION",
         entity_type="learning_session",
         entity_id=session_obj.id,
-        details={"title": session_obj.title, "domain_id": session_obj.domain_id},
+        details={
+            "title": session_obj.title,
+            "domain_id": session_obj.domain_id,
+            "restored_as_published": should_publish,
+            "preserved_resources_count": active_res_count,
+        },
     )
     db.commit()
-    return {"message": "Session archived safely (historical resources and linked tasks preserved)."}
+    db.refresh(session_obj)
+
+    return {
+        "message": (
+            "Session restored and published."
+            if should_publish
+            else "Session restored as draft (attached resources preserved)."
+        ),
+        "id": session_obj.id,
+        "is_archived": False,
+        "is_published": session_obj.is_published,
+        "preserved_resources_count": active_res_count,
+    }
+
+
+@router.delete("/{session_id}")
+def delete_session(
+    session_id: int,
+    permanent: bool = Query(False),
+    force_unassign: bool = Query(False),
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
+    """Domain Admin archives a session by default, or permanently deletes it if requested."""
+    session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
+    if not session_obj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    check_admin_domain_access(admin_user, session_obj.domain_id, db)
+
+    if not permanent:
+        session_obj.is_archived = True
+        session_obj.is_published = False
+        log_audit(
+            db,
+            actor_id=admin_user.id,
+            action="ARCHIVE_SESSION",
+            entity_type="learning_session",
+            entity_id=session_obj.id,
+            details={"title": session_obj.title, "domain_id": session_obj.domain_id},
+        )
+        db.commit()
+        return {"message": "Session archived safely (historical resources and linked tasks preserved)."}
+
+    # Permanent delete protection: check linked tasks & tasks referencing this session's resources
+    linked_tasks = db.query(Task).filter(Task.session_id == session_id).all()
+    if linked_tasks:
+        if force_unassign:
+            for t in linked_tasks:
+                t.session_id = None
+        else:
+            task_titles = ", ".join(t.title for t in linked_tasks[:3])
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot permanently delete session linked to {len(linked_tasks)} active task(s) ({task_titles}). Reassign or unassign tasks first, or archive the session instead.",
+            )
+
+    res_ids = [
+        r.get("id") for r in (session_obj.resources or [])
+        if isinstance(r, dict) and r.get("id")
+    ]
+    if res_ids:
+        res_linked_tasks = db.query(Task).filter(Task.related_resource_id.in_(res_ids)).all()
+        if res_linked_tasks:
+            if force_unassign:
+                for t in res_linked_tasks:
+                    t.related_resource_id = None
+            else:
+                task_titles = ", ".join(t.title for t in res_linked_tasks[:3])
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot permanently delete session because its resource is linked to task(s) ({task_titles}). Archive it instead.",
+                )
+
+    # Preserve standalone curriculum resources by detaching optional session_id FK
+    db.query(CurriculumResource).filter(CurriculumResource.session_id == session_id).update(
+        {CurriculumResource.session_id: None}, synchronize_session=False
+    )
+
+    # Clean up physical files attached to session resources if not referenced elsewhere
+    files_deleted_count = 0
+    resources = list(session_obj.resources or [])
+    for r in resources:
+        if isinstance(r, dict):
+            stored_path = r.get("stored_path")
+            if stored_path:
+                other_refs = (
+                    db.query(CurriculumResource.id)
+                    .filter(CurriculumResource.file_url == stored_path)
+                    .first()
+                )
+                if not other_refs:
+                    delete_file(stored_path)
+                    files_deleted_count += 1
+
+    title_copy = session_obj.title
+    domain_id_copy = session_obj.domain_id
+    db.delete(session_obj)
+    log_audit(
+        db,
+        actor_id=admin_user.id,
+        action="DELETE_SESSION_PERMANENT",
+        entity_type="learning_session",
+        entity_id=session_id,
+        details={"title": title_copy, "domain_id": domain_id_copy, "files_deleted": files_deleted_count},
+    )
+    db.commit()
+    return {"message": "Session permanently deleted."}
 
 
 # =========================================================================

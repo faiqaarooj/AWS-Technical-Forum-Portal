@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { studentsAPI, teamsAPI, authAPI, domainsAPI } from '../../services/api';
 import { useDomain } from '../../context/DomainContext';
 import TopBar from '../../components/layout/TopBar';
@@ -32,6 +32,7 @@ import toast from 'react-hot-toast';
 
 export const StudentsListPage = () => {
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const { currentDomain, domains, selectDomain } = useDomain();
   const [students, setStudents] = useState([]);
   const [teams, setTeams] = useState([]);
@@ -239,7 +240,7 @@ export const StudentsListPage = () => {
     <div className="flex-1 flex flex-col">
       <TopBar title="Students" />
 
-      <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl w-full">
+      <div className="p-5 sm:p-7 lg:p-9 space-y-6 max-w-[1400px] w-full">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 className="font-['Manrope'] text-2xl md:text-[30px] font-extrabold tracking-[-0.03em] text-[#172B24] leading-tight">
@@ -384,23 +385,23 @@ export const StudentsListPage = () => {
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
+              <table className="w-full min-w-[920px] text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#E5EBE7] bg-[#F7FAF8] text-[#64756B] uppercase tracking-wider font-semibold">
-                    <th className="py-3 px-4">Student</th>
-                    <th className="py-3 px-4">Student ID</th>
-                    <th className="py-3 px-4">Enrolled Domains</th>
-                    <th className="py-3 px-4">Assigned Team</th>
-                    <th className="py-3 px-4">Role</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
+                  <tr className="border-b border-[#E5EBE7] bg-[#F7FAF8] text-[#52635A] text-[10px] uppercase tracking-[0.12em] font-extrabold">
+                    <th className="py-3.5 pl-6 pr-4">Student</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Student ID</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Enrolled Domains</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Assigned Team</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Role</th>
+                    <th className="py-3.5 px-4 whitespace-nowrap">Status</th>
+                    <th className="py-3.5 pl-4 pr-6 text-right whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5EBE7]">
+                <tbody className="divide-y divide-[#EDF1EE]">
                   {students.map((st) => (
-                    <tr key={st.id} className="hover:bg-[#F7FAF8] transition-colors">
-                      <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-3">
+                    <tr key={st.id} className="hover:bg-[#F7FAF8]/80 transition-colors">
+                      <td className="py-4 pl-6 pr-4">
+                        <div className="flex items-center gap-3 min-w-[200px]">
                           <UserAvatar
                             avatarUrl={st.avatar_url}
                             name={st.full_name || st.email}
@@ -408,81 +409,87 @@ export const StudentsListPage = () => {
                             shape="circle"
                             tone="accent"
                           />
-                          <div>
-                            <div className="font-semibold text-sm text-[#172B24]">{st.full_name}</div>
-                            <div className="text-xs text-[#64756B]">{st.email}</div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-[#172B24] truncate">{st.full_name}</div>
+                            <div className="text-xs text-[#52635A] truncate">{st.email}</div>
                           </div>
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 font-mono text-[#475569]">{st.student_id}</td>
-                      <td className="py-3.5 px-4">
-                        <div className="flex flex-wrap gap-1.5 max-w-[220px]">
-                          {(st.enrolled_domains || []).map((d) => (
-                            <span
-                              key={d.id}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium border"
-                              style={{
-                                backgroundColor:
-                                  d.code === 'web'
-                                    ? 'rgba(59, 130, 246, 0.1)'
-                                    : d.code === 'cloud'
-                                    ? 'rgba(245, 158, 11, 0.1)'
-                                    : 'rgba(16, 185, 129, 0.1)',
-                                color:
-                                  d.code === 'web'
-                                    ? '#60a5fa'
-                                    : d.code === 'cloud'
-                                    ? '#fbbf24'
-                                    : '#34d399',
-                                borderColor:
-                                  d.code === 'web'
-                                    ? 'rgba(59, 130, 246, 0.25)'
-                                    : d.code === 'cloud'
-                                    ? 'rgba(245, 158, 11, 0.25)'
-                                    : 'rgba(16, 185, 129, 0.25)',
-                              }}
-                            >
-                              {d.name}
-                            </span>
-                          ))}
+                      <td className="py-4 px-4 font-mono text-xs font-medium text-[#3E5047] whitespace-nowrap">
+                        {st.student_id}
+                      </td>
+                      <td className="py-4 px-4">
+                        <div className="flex flex-wrap gap-1.5 min-w-[140px] max-w-[240px]">
+                          {(st.enrolled_domains || []).map((d) => {
+                            const pillTone =
+                              d.code === 'web'
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : d.code === 'cloud'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-[#E2F2E8] text-[#276B45] border-[#C6E2D1]';
+                            return (
+                              <span
+                                key={d.id}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border whitespace-nowrap ${pillTone}`}
+                              >
+                                {d.name}
+                              </span>
+                            );
+                          })}
                           {(!st.enrolled_domains || st.enrolled_domains.length === 0) && (
-                            <span className="text-[11px] text-[#666]">No domains</span>
+                            <span className="text-xs font-medium text-[#64756B]">No domains</span>
                           )}
                         </div>
                       </td>
-                      <td className="py-3.5 px-4">
-                        <span className="text-xs text-[#d0d0d0]">{st.team_name || 'Unassigned'}</span>
+                      <td className="py-4 px-4 whitespace-nowrap">
+                        {st.team_name ? (
+                          <span className="text-xs font-semibold text-[#172B24]">{st.team_name}</span>
+                        ) : (
+                          <span className="text-xs font-medium text-[#64756B]">Unassigned</span>
+                        )}
                       </td>
-                      <td className="py-3.5 px-4 text-[#888888]">{st.role_name || 'Member'}</td>
-                      <td className="py-3.5 px-4">
+                      <td className="py-4 px-4 whitespace-nowrap text-xs font-medium text-[#3E5047]">
+                        {st.role_name || 'Member'}
+                      </td>
+                      <td className="py-4 px-4 whitespace-nowrap">
                         <StatusBadge status={st.account_status} />
                       </td>
-                      <td className="py-3.5 px-4 text-right space-x-2">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => setManagingStudent(st)}
-                          title="Manage Domain Enrollments"
-                        >
-                          Domains
-                        </Button>
-                        {st.account_status === 'pending' && (
+                      <td className="py-4 pl-4 pr-6 whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-2">
                           <Button
                             variant="secondary"
                             size="sm"
-                            onClick={() => handleResend(st.id)}
-                            title="Resend activation link"
+                            onClick={() => navigate(`/student-progress/${st.user_id || st.id}`)}
+                            title="Inspect student learning progress"
                           >
-                            Get Link
+                            Progress
                           </Button>
-                        )}
-                        <Button
-                          variant={st.account_status === 'active' ? 'danger' : 'secondary'}
-                          size="sm"
-                          onClick={() => handleStatusToggle(st.id, st.account_status)}
-                        >
-                          {st.account_status === 'active' ? 'Disable' : 'Enable'}
-                        </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setManagingStudent(st)}
+                            title="Manage Domain Enrollments"
+                          >
+                            Domains
+                          </Button>
+                          {st.account_status === 'pending' && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleResend(st.id)}
+                              title="Resend activation link"
+                            >
+                              Get Link
+                            </Button>
+                          )}
+                          <Button
+                            variant={st.account_status === 'active' ? 'danger' : 'secondary'}
+                            size="sm"
+                            onClick={() => handleStatusToggle(st.id, st.account_status)}
+                          >
+                            {st.account_status === 'active' ? 'Disable' : 'Enable'}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -493,7 +500,7 @@ export const StudentsListPage = () => {
 
           {/* Pagination bar */}
           {totalPages > 1 && (
-            <div className="p-4 border-t border-[#222222] flex items-center justify-between text-xs text-[#777777]">
+            <div className="px-6 py-4 border-t border-[#E5EBE7] bg-[#F7FAF8]/60 flex items-center justify-between text-xs text-[#52635A] font-medium">
               <span>Page {page} of {totalPages}</span>
               <div className="space-x-2">
                 <Button
@@ -586,20 +593,20 @@ export const StudentsListPage = () => {
       >
         {!csvPreview ? (
           <form onSubmit={handleCsvPreview} className="space-y-4">
-            <p className="text-xs text-[#888888]">
+            <p className="text-xs text-[#52635A]">
               Upload a CSV file containing student records. The file must include columns:{' '}
-              <span className="text-[#f4c453] font-mono">full_name, student_id, email, team, role</span>.
+              <span className="text-[#2F8052] font-semibold font-mono">full_name, student_id, email, team, role</span>.
             </p>
 
-            <div className="border-2 border-dashed border-[#2f2f2f] hover:border-[#f4c453]/40 rounded-xl p-8 text-center bg-[#131313] transition-colors">
-              <FileSpreadsheet className="w-10 h-10 text-[#f4c453] mx-auto mb-3" />
+            <div className="border-2 border-dashed border-[#D7E2DB] hover:border-[#2F8052]/60 rounded-xl p-8 text-center bg-[#F7FAF8] transition-colors">
+              <FileSpreadsheet className="w-10 h-10 text-[#2F8052] mx-auto mb-3" />
               <input
                 type="file"
                 accept=".csv"
                 onChange={(e) => setCsvFile(e.target.files[0])}
-                className="block w-full text-xs text-[#888888] file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#252525] file:text-[#ededed] hover:file:bg-[#303030]"
+                className="block w-full text-xs text-[#52635A] file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#E2F2E8] file:text-[#276B45] hover:file:bg-[#d3ebd9] cursor-pointer"
               />
-              <p className="text-[11px] text-[#666666] mt-2">Maximum file size: 5MB</p>
+              <p className="text-[11px] text-[#64756B] mt-2">Maximum file size: 5MB</p>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -614,11 +621,11 @@ export const StudentsListPage = () => {
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center gap-2">
+              <div className="p-3 rounded-lg bg-[#E2F2E8] border border-[#C6E2D1] text-[#276B45] font-semibold flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4" />
                 <span>{csvPreview.valid_count} Valid rows ready to import</span>
               </div>
-              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 flex items-center gap-2">
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center gap-2">
                 <AlertCircle className="w-4 h-4" />
                 <span>{csvPreview.invalid_count} Invalid / Duplicated rows</span>
               </div>
@@ -655,18 +662,34 @@ export const StudentsListPage = () => {
       <Modal
         isOpen={Boolean(managingStudent)}
         onClose={() => setManagingStudent(null)}
-        title={managingStudent ? `Manage Domains: ${managingStudent.full_name}` : 'Manage Domains'}
+        title="Manage Domains"
+        maxWidth="max-w-lg"
       >
         {managingStudent && (
           <div className="space-y-4">
-            <div className="p-3 rounded-xl bg-black/30 border border-white/5 text-xs text-[#888]">
-              <div className="text-[#f5f5f5] font-semibold">{managingStudent.full_name}</div>
-              <div className="text-[11px] font-mono text-[#aaa]">{managingStudent.email} • ID: {managingStudent.student_id}</div>
-              <p className="mt-2 text-[#777] text-[11px] leading-relaxed">
-                Control which technical domain workspaces this student can access. Per multi-domain isolation, the student only sees tasks, submissions, and metrics for their enrolled domains.
-              </p>
+            {/* Clean Student Summary Bar */}
+            <div className="p-3.5 rounded-xl bg-[#F7FAF8] border border-[#E5EBE7] flex items-start gap-3">
+              <UserAvatar
+                avatarUrl={managingStudent.avatar_url}
+                name={managingStudent.full_name || managingStudent.email}
+                size="sm"
+                shape="circle"
+                tone="accent"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-[#172B24] truncate">
+                  {managingStudent.full_name}
+                </div>
+                <div className="text-[11px] font-mono text-[#52635A] truncate">
+                  {managingStudent.email} &middot; ID: {managingStudent.student_id}
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#64756B] leading-relaxed">
+                  Students only see sessions, resources, tasks, and progress for their enrolled domains.
+                </p>
+              </div>
             </div>
 
+            {/* Pure-White Minimal Domain Enrollment Rows */}
             <div className="space-y-2.5">
               {allDomains.map((domain) => {
                 const isEnrolled = (managingStudent.enrolled_domains || []).some(
@@ -676,56 +699,59 @@ export const StudentsListPage = () => {
                 return (
                   <div
                     key={domain.id}
-                    className="p-3.5 rounded-xl border flex items-center justify-between gap-3 transition-colors"
-                    style={{
-                      backgroundColor: isEnrolled ? 'rgba(255, 255, 255, 0.03)' : 'rgba(0, 0, 0, 0.2)',
-                      borderColor: isEnrolled ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.05)',
-                    }}
+                    className={`p-4 rounded-xl border flex items-center justify-between gap-4 transition-colors ${
+                      isEnrolled
+                        ? 'bg-[#F7FAF8]/60 border-[#2F8052]/35'
+                        : 'bg-white border-[#E5EBE7] hover:border-[#C8D6CD]'
+                    }`}
                   >
-                    <div className="flex items-start gap-3">
-                      <div className="mt-0.5">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#F7FAF8] border border-[#E5EBE7]">
                         {domain.code === 'web' ? (
-                          <Globe className="w-5 h-5 text-blue-400" />
+                          <Globe className="w-4 h-4 text-blue-600" />
                         ) : domain.code === 'cloud' ? (
-                          <Cloud className="w-5 h-5 text-amber-400" />
+                          <Cloud className="w-4 h-4 text-amber-600" />
                         ) : (
-                          <Terminal className="w-5 h-5 text-emerald-400" />
+                          <Terminal className="w-4 h-4 text-[#2F8052]" />
                         )}
                       </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-[#f5f5f5]">{domain.name}</span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-[#172B24]">{domain.name}</span>
                           <span
-                            className="px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold tracking-wider border"
-                            style={{
-                              backgroundColor: isEnrolled ? 'rgba(16, 185, 129, 0.1)' : 'rgba(100, 100, 100, 0.1)',
-                              color: isEnrolled ? '#34d399' : '#888',
-                              borderColor: isEnrolled ? 'rgba(16, 185, 129, 0.25)' : 'rgba(100, 100, 100, 0.2)',
-                            }}
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${
+                              isEnrolled
+                                ? 'bg-[#E2F2E8] text-[#276B45] border-[#C6E2D1]'
+                                : 'bg-slate-100 text-[#52635A] border-[#E5EBE7]'
+                            }`}
                           >
                             {isEnrolled ? 'Enrolled' : 'Not Enrolled'}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#777] mt-0.5 line-clamp-2 max-w-sm">
-                          {domain.description}
-                        </p>
+                        {domain.description && (
+                          <p className="text-[11px] text-[#64756B] mt-1 leading-relaxed line-clamp-2">
+                            {domain.description}
+                          </p>
+                        )}
                       </div>
                     </div>
 
-                    <Button
-                      variant={isEnrolled ? 'danger' : 'primary'}
-                      size="sm"
-                      isLoading={domainUpdating}
-                      onClick={() => handleToggleDomainEnrollment(domain.id, isEnrolled)}
-                    >
-                      {isEnrolled ? 'Remove' : 'Enroll'}
-                    </Button>
+                    <div className="shrink-0">
+                      <Button
+                        variant={isEnrolled ? 'danger' : 'primary'}
+                        size="sm"
+                        isLoading={domainUpdating}
+                        onClick={() => handleToggleDomainEnrollment(domain.id, isEnrolled)}
+                      >
+                        {isEnrolled ? 'Remove' : 'Enroll'}
+                      </Button>
+                    </div>
                   </div>
                 );
               })}
             </div>
 
-            <div className="flex justify-end pt-3 border-t border-white/5">
+            <div className="flex justify-end pt-3 border-t border-[#E5EBE7]">
               <Button variant="secondary" size="sm" onClick={() => setManagingStudent(null)}>
                 Done
               </Button>

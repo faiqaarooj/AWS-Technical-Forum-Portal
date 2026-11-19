@@ -343,6 +343,71 @@ class ProfileUpdateRequest(BaseModel):
     phone: Optional[str] = None
 
 
+class ChangeEmailRequest(BaseModel):
+    new_email: str
+    current_password: str
+
+
+@router.post("/change-email")
+def change_super_admin_email(
+    req: ChangeEmailRequest,
+    current_user: User = Depends(require_active),
+    db: Session = Depends(get_db),
+):
+    """Super Admin changes their account email address (requires current password verification)."""
+    if current_user.role != UserRole.super_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Administrators can change their account email address directly.",
+        )
+
+    clean_email = req.new_email.strip().lower()
+    if clean_email == current_user.email.lower():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The new email address cannot be the same as your current email.",
+        )
+
+    if not current_user.hashed_password or not verify_password(req.current_password, current_user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Incorrect current password. Password confirmation is required to change email.",
+        )
+
+    duplicate = db.query(User).filter(User.email == clean_email, User.id != current_user.id).first()
+    if duplicate:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This email address is already in use by another account.",
+        )
+
+    old_email = current_user.email
+    current_user.email = clean_email
+    current_user.updated_at = datetime.now(timezone.utc)
+
+    # Issue fresh token with new email as subject
+    new_token = create_access_token({"sub": clean_email, "role": current_user.role.value})
+
+    log_audit(
+        db,
+        actor_id=current_user.id,
+        action="CHANGE_SUPER_ADMIN_EMAIL",
+        entity_type="user",
+        entity_id=current_user.id,
+        details={"previous_email": old_email, "new_email": clean_email},
+    )
+    db.commit()
+    db.refresh(current_user)
+
+    return {
+        "message": "Super Admin email updated successfully.",
+        "previous_email": old_email,
+        "new_email": clean_email,
+        "access_token": new_token,
+        "token_type": "bearer",
+    }
+
+
 @router.put("/me")
 def update_current_user_profile(
     req: ProfileUpdateRequest,
