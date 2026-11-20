@@ -2,12 +2,14 @@
 
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr
 from typing import Optional
+
+from app.limiter import limiter
 
 from app.database import get_db
 from app.models.user import User, UserRole, AccountStatus, ADMIN_ROLES
@@ -202,7 +204,8 @@ def invite_or_register_student(
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(req: UserLogin, db: Session = Depends(get_db)):
+@limiter.limit("5/minute; 20/hour")
+def login(request: Request, req: UserLogin, db: Session = Depends(get_db)):
     """Log in with email and password."""
     user = db.query(User).filter(User.email == req.email).first()
     if not user:
@@ -240,7 +243,8 @@ def login(req: UserLogin, db: Session = Depends(get_db)):
 
 
 @router.post("/activate")
-def activate_account(req: ActivateAccountRequest, db: Session = Depends(get_db)):
+@limiter.limit("5/minute; 20/hour")
+def activate_account(request: Request, req: ActivateAccountRequest, db: Session = Depends(get_db)):
     """Student activates their invited account by providing token and setting password."""
     payload = decode_access_token(req.token)
     if not payload or payload.get("type") != "activation":
@@ -252,7 +256,10 @@ def activate_account(req: ActivateAccountRequest, db: Session = Depends(get_db))
     email = payload.get("sub")
     user = db.query(User).filter(User.email == email).first()
     if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired activation link.",
+        )
 
     if user.account_status == AccountStatus.disabled:
         raise HTTPException(
@@ -551,7 +558,8 @@ def get_user_avatar(
 
 
 @router.post("/forgot-password")
-def forgot_password(req: PasswordResetRequest, db: Session = Depends(get_db)):
+@limiter.limit("3/minute; 10/day")
+def forgot_password(request: Request, req: PasswordResetRequest, db: Session = Depends(get_db)):
     """Request a password reset link."""
     user = db.query(User).filter(User.email == req.email).first()
     if not user:
@@ -591,7 +599,8 @@ def forgot_password(req: PasswordResetRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/reset-password")
-def reset_password(req: PasswordResetConfirm, db: Session = Depends(get_db)):
+@limiter.limit("5/minute")
+def reset_password(request: Request, req: PasswordResetConfirm, db: Session = Depends(get_db)):
     """Reset password using token."""
     payload = decode_access_token(req.token)
     if not payload or payload.get("type") != "reset":

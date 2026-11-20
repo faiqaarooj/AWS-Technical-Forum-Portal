@@ -4,6 +4,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi import _rate_limit_exceeded_handler
 import os
 import json
 import hashlib
@@ -12,6 +15,7 @@ from app.config import settings
 from app.database import engine, Base
 import app.models  # Ensure all models are registered with Base
 from app.services.auth_service import init_firebase
+from app.limiter import limiter
 
 # Import routers
 from app.routers import (
@@ -374,6 +378,9 @@ def _ensure_star_award_schema():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Startup validation: abort boot immediately if security settings are compromised in production
+    settings.validate_security()
+
     # Startup: ensure tables exist and Firebase is initialized
     Base.metadata.create_all(bind=engine)
     _ensure_user_avatar_columns()
@@ -395,10 +402,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration
+# SlowAPI rate limiter registration
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+
+# CORS configuration — strictly allow only explicitly configured origins with credentials
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # For dev flexibility with Vite
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
