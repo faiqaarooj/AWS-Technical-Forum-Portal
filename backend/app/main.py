@@ -381,6 +381,14 @@ async def lifespan(app: FastAPI):
     # Startup validation: abort boot immediately if security settings are compromised in production
     settings.validate_security()
 
+    # Startup validation: verify critical document parsing dependency is available
+    try:
+        import pypdf
+    except ImportError as exc:
+        raise RuntimeError(
+            "Missing required PDF dependency 'pypdf'. Ensure 'pypdf==6.21.4' is installed."
+        ) from exc
+
     # Startup: ensure tables exist and Firebase is initialized
     Base.metadata.create_all(bind=engine)
     _ensure_user_avatar_columns()

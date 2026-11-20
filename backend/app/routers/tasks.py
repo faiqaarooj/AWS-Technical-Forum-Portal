@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -39,9 +40,11 @@ from app.services.task_progress_service import (
     resolve_task_document,
     get_student_submission_summary,
 )
-from app.utils.doc_parser import parse_requirements_file
+from app.utils.doc_parser import parse_requirements_file, parse_requirements_document, ParseStatus
 from app.utils.helpers import is_task_overdue
 from app.services.email_service import email_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tasks", tags=["Task Management"])
 
@@ -202,12 +205,56 @@ async def parse_requirements(
     admin_user: User = Depends(require_admin),
 ):
     """Admin uploads requirements document (MD, TXT, PDF) to automatically generate task checklist."""
-    content = await file.read()
-    items = parse_requirements_file(file.filename or "doc.txt", content)
+    filename = file.filename or "doc.txt"
+    ext = Path(filename).suffix.lower()
+
+    if ext == ".docx":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Checklist extraction is only supported for PDF, Markdown, and Text files. Word (.docx) files can be attached directly to the task.",
+        )
+
+    ALLOWED_PARSE_EXTENSIONS = {".pdf", ".md", ".markdown", ".txt"}
+    if ext not in ALLOWED_PARSE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported document format '{ext}'. Allowed formats for checklist extraction: PDF (.pdf), Markdown (.md, .markdown), and Text (.txt).",
+        )
+
+    # Enforce 25 MB document limit using canonical MAX_TASK_DOC_BYTES with single bounded read
+    content = await file.read(MAX_TASK_DOC_BYTES + 1)
+    if len(content) > MAX_TASK_DOC_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"File exceeds maximum size limit of {MAX_TASK_DOC_BYTES // (1024 * 1024)}MB.",
+        )
+
+    try:
+        result = parse_requirements_document(filename, content)
+    except Exception as exc:
+        logger.exception("Unexpected error while parsing requirement document %s", filename)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An internal server error occurred while processing the document.",
+        )
+
+    if result.status in (
+        ParseStatus.PASSWORD_PROTECTED,
+        ParseStatus.CORRUPTED,
+        ParseStatus.SIGNATURE_MISMATCH,
+        ParseStatus.UNSUPPORTED_FORMAT,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=result.error_detail or "Failed to parse document requirements.",
+        )
+
     return {
-        "filename": file.filename,
-        "items_count": len(items),
-        "checklist": items,
+        "filename": filename,
+        "items_count": len(result.items),
+        "checklist": result.items,
+        "status": result.status.value,
+        "warning": result.warning,
     }
 
 

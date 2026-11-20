@@ -280,18 +280,24 @@ export const TasksListPage = () => {
       formData.append('file', file);
       try {
         const res = await tasksAPI.parseRequirements(formData);
-        const parsedItems = res.data.checklist || [];
+        const { checklist: parsedItems = [], status: parseStatus, warning } = res.data || {};
         if (parsedItems.length > 0) {
           setTaskForm((prev) => ({
             ...prev,
             checklist: [...prev.checklist, ...parsedItems],
           }));
+        }
+        if (parseStatus === 'SUCCESS') {
           toast.success(`Attached ${file.name} & extracted ${parsedItems.length} requirement items.`);
+        } else if (warning) {
+          toast(warning, { icon: '⚠️', duration: 6000 });
         } else {
           toast.success(`Attached ${file.name} (ready to save & preview).`);
         }
-      } catch {
-        toast.success(`Attached ${file.name} (file will be stored when you save).`);
+      } catch (err) {
+        const detailMsg = err.response?.data?.detail || 'Could not extract checklist items from document.';
+        toast.error(detailMsg);
+        toast(`Document ${file.name} remains attached and will be saved with the task.`, { icon: 'ℹ️', duration: 4000 });
       } finally {
         setParseLoading(false);
       }
