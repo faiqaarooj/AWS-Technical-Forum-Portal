@@ -68,6 +68,9 @@ export const ResourcePreviewModal = ({ resource, onClose, onDownload }) => {
   const [loadingText, setLoadingText] = useState(false);
   const [textError, setTextError] = useState('');
   const [csvAsTable, setCsvAsTable] = useState(true);
+  const [blobUrl, setBlobUrl] = useState(null);
+  const [loadingBlob, setLoadingBlob] = useState(false);
+  const [blobError, setBlobError] = useState(null);
 
   if (!resource) return null;
 
@@ -81,12 +84,44 @@ export const ResourcePreviewModal = ({ resource, onClose, onDownload }) => {
   const isJson = !isLink && ext === 'json';
   const isTextLike = !isLink && ['txt', 'md', 'csv', 'json', 'yaml', 'yml'].includes(ext);
 
-  const inlineUrl =
-    resource.source === 'task'
-      ? tasksAPI.getDocumentUrl(resource.taskId, false)
-      : resource.source === 'session'
-      ? sessionResourcesAPI.getFileUrl(resource.sessionId, resource.id, false)
-      : curriculumAPI.getResourcePreviewUrl(resource.id);
+  useEffect(() => {
+    let active = true;
+    if (isLink || isTextLike || (!isPdf && !isImage)) {
+      setBlobUrl(null);
+      return () => {};
+    }
+
+    setLoadingBlob(true);
+    setBlobError(null);
+
+    const loadBlob = async () => {
+      try {
+        const res =
+          resource.source === 'task'
+            ? await tasksAPI.fetchDocumentBlob(resource.taskId, false)
+            : resource.source === 'session'
+            ? await sessionResourcesAPI.fetchFileBlob(resource.sessionId, resource.id, false)
+            : await curriculumAPI.fetchResourceBlob(resource.id, false);
+        if (!active) return;
+        const objUrl = URL.createObjectURL(res.data);
+        setBlobUrl(objUrl);
+      } catch (err) {
+        if (!active) return;
+        setBlobError(err.response?.data?.detail || 'Unable to load preview.');
+      } finally {
+        if (active) setLoadingBlob(false);
+      }
+    };
+
+    loadBlob();
+
+    return () => {
+      active = false;
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+      }
+    };
+  }, [resource, isLink, isTextLike, isPdf, isImage]);
 
   useEffect(() => {
     let active = true;
@@ -250,20 +285,42 @@ export const ResourcePreviewModal = ({ resource, onClose, onDownload }) => {
               </div>
             </div>
           ) : isPdf ? (
-            <iframe
-              title={resource.title}
-              src={inlineUrl}
-              className="w-full h-[70vh] rounded-xl border border-[#E5EBE7] bg-white"
-            />
-          ) : isImage ? (
-            <div className="flex items-center justify-center min-h-[60vh] overflow-auto">
-              <img
-                src={inlineUrl}
-                alt={resource.title}
-                style={{ width: `${zoom}%`, maxWidth: zoom <= 100 ? '100%' : 'none' }}
-                className="rounded-xl border border-[#E5EBE7] bg-white shadow-sm object-contain transition-all"
+            loadingBlob ? (
+              <div className="py-16 text-center text-xs font-semibold text-[#64756B]">
+                Loading PDF preview...
+              </div>
+            ) : blobError ? (
+              <div className="mx-auto max-w-md rounded-xl border border-rose-200 bg-rose-50 p-6 text-center my-8">
+                <AlertCircle className="w-6 h-6 text-rose-600 mx-auto mb-2" />
+                <p className="text-xs font-semibold text-rose-700">{blobError}</p>
+              </div>
+            ) : (
+              <iframe
+                title={resource.title}
+                src={blobUrl}
+                className="w-full h-[70vh] rounded-xl border border-[#E5EBE7] bg-white"
               />
-            </div>
+            )
+          ) : isImage ? (
+            loadingBlob ? (
+              <div className="py-16 text-center text-xs font-semibold text-[#64756B]">
+                Loading image preview...
+              </div>
+            ) : blobError ? (
+              <div className="mx-auto max-w-md rounded-xl border border-rose-200 bg-rose-50 p-6 text-center my-8">
+                <AlertCircle className="w-6 h-6 text-rose-600 mx-auto mb-2" />
+                <p className="text-xs font-semibold text-rose-700">{blobError}</p>
+              </div>
+            ) : (
+              <div className="flex items-center justify-center min-h-[60vh] overflow-auto">
+                <img
+                  src={blobUrl}
+                  alt={resource.title}
+                  style={{ width: `${zoom}%`, maxWidth: zoom <= 100 ? '100%' : 'none' }}
+                  className="rounded-xl border border-[#E5EBE7] bg-white shadow-sm object-contain transition-all"
+                />
+              </div>
+            )
           ) : isTextLike ? (
             loadingText ? (
               <div className="py-16 text-center text-xs font-semibold text-[#64756B]">

@@ -1385,6 +1385,7 @@ def permanently_delete_student(
     }
     if settings.firebase_enabled and auth_uid_copy:
         try:
+            # pyrefly: ignore[missing-import]
             from firebase_admin import auth as firebase_auth
             firebase_auth.revoke_refresh_tokens(auth_uid_copy)
             firebase_auth.delete_user(auth_uid_copy)
@@ -1418,8 +1419,7 @@ def permanently_delete_student(
             continue
 
         try:
-            resolved_path = get_file_path(stored_path)
-            removed = delete_file(str(resolved_path))
+            removed = delete_file(stored_path)
             if removed:
                 file_cleanup["deleted"] += 1
             else:

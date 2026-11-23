@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { studentsAPI, resolveBadgeArtworkUrl } from '../../services/api';
+import { SecureBadgeArtwork } from '../../components/common/SecureBadgeArtwork';
 import { useDomain } from '../../context/DomainContext';
 import { useAuth } from '../../context/AuthContext';
 import TopBar from '../../components/layout/TopBar';
@@ -485,12 +486,12 @@ export const StudentProgressPage = () => {
                             key={ach.id}
                             className="rounded-2xl border border-[#E5EBE7] bg-[#F7FAF8]/50 p-4 flex items-start gap-3.5"
                           >
-                            {artworkSrc ? (
+                            {ach.artwork_url ? (
                               <div className="h-16 w-16 rounded-xl border border-[#E5EBE7] bg-white p-1.5 flex items-center justify-center overflow-hidden shrink-0">
-                                <img
-                                  src={artworkSrc}
+                                <SecureBadgeArtwork
+                                  src={ach.artwork_url}
                                   alt={ach.badge_title}
-                                  className="h-full w-full object-contain"
+                                  imgClassName="h-full w-full object-contain"
                                 />
                               </div>
                             ) : (

@@ -36,15 +36,81 @@ export const authAPI = {
   getMe: () => api.get('/auth/me'),
   updateProfile: (data) => api.put('/auth/me', data),
   changeEmail: (data) => api.post('/auth/change-email', data),
-  uploadAvatar: (formData) =>
-    api.post('/auth/me/avatar', formData, {
+  uploadAvatar: async (formData) => {
+    const file = formData?.get ? formData.get('file') : null;
+    if (file instanceof File) {
+      const uploadRes = await storageAPI.uploadDirect({ file, category: 'avatar' });
+      const fd = new FormData();
+      fd.append('storage_key', uploadRes.fileKey);
+      return api.post('/auth/me/avatar', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    return api.post('/auth/me/avatar', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+    });
+  },
   removeAvatar: () => api.delete('/auth/me/avatar'),
   activate: (data) => api.post('/auth/activate', data),
   forgotPassword: (data) => api.post('/auth/forgot-password', data),
   resetPassword: (data) => api.post('/auth/reset-password', data),
   inviteStudent: (data) => api.post('/auth/register', data),
+  getDownloadTicket: (resourceType, resourceId) =>
+    api.post('/auth/download-ticket', { resource_type: resourceType, resource_id: String(resourceId) }),
+};
+
+export const storageAPI = {
+  getUploadUrl: ({ category, fileName, fileSize, mimeType, resourceId }) =>
+    api.post('/storage/upload-url', {
+      category,
+      file_name: fileName,
+      file_size: fileSize,
+      mime_type: mimeType,
+      resource_id: resourceId ? String(resourceId) : undefined,
+    }),
+
+  confirm: ({ category, fileKey, fileName, fileSize, resourceId, metadata }) =>
+    api.post('/storage/confirm', {
+      category,
+      file_key: fileKey,
+      file_name: fileName,
+      file_size: fileSize,
+      resource_id: resourceId ? String(resourceId) : undefined,
+      metadata,
+    }),
+
+  uploadDirect: async ({ file, category, resourceId, onProgress }) => {
+    const res = await storageAPI.getUploadUrl({
+      category,
+      fileName: file.name,
+      fileSize: file.size,
+      mimeType: file.type || 'application/octet-stream',
+      resourceId,
+    });
+    const { upload_url, file_key, bucket, storage_backend } = res.data;
+
+    await axios.put(upload_url, file, {
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+      },
+      onUploadProgress: (progressEvent) => {
+        if (onProgress && progressEvent.total) {
+          const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
+          onProgress(percent);
+        }
+      },
+    });
+
+    return {
+      fileKey: file_key,
+      bucket,
+      category,
+      fileName: file.name,
+      fileSize: file.size,
+      mimeType: file.type || 'application/octet-stream',
+      storageBackend: storage_backend,
+    };
+  },
 };
 
 export const dashboardAPI = {
@@ -87,22 +153,47 @@ export const tasksAPI = {
   archive: (id) => api.patch(`/tasks/${id}/archive`),
   updateStatus: (id, status) => api.patch(`/tasks/${id}/status`, { status }),
   toggleChecklist: (taskId, itemId, completed) => api.patch(`/tasks/${taskId}/checklist`, { item_id: itemId, completed }),
-  parseRequirements: (formData) => api.post('/tasks/parse-requirements', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-  }),
-  uploadDocument: (taskId, formData) => api.post(`/tasks/${taskId}/document`, formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-  }),
-  getDocumentUrl: (taskId, download = false) => {
-    const token = localStorage.getItem('hub_token') || '';
-    const params = new URLSearchParams();
-    if (download) params.set('download', 'true');
-    if (token) params.set('token', token);
-    const qs = params.toString();
-    return `/api/v1/tasks/${taskId}/document${qs ? `?${qs}` : ''}`;
+  parseRequirements: async (formData) => {
+    const file = formData?.get ? formData.get('file') : null;
+    if (file instanceof File) {
+      const uploadRes = await storageAPI.uploadDirect({ file, category: 'temp_pdf' });
+      const fd = new FormData();
+      fd.append('storage_key', uploadRes.fileKey);
+      return api.post('/tasks/parse-requirements', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    return api.post('/tasks/parse-requirements', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
   },
+  uploadDocument: async (taskId, formData) => {
+    const file = formData?.get ? formData.get('file') : null;
+    if (file instanceof File) {
+      const uploadRes = await storageAPI.uploadDirect({ file, category: 'task_document', resourceId: taskId });
+      const fd = new FormData();
+      fd.append('storage_key', uploadRes.fileKey);
+      fd.append('file_name', file.name);
+      fd.append('file_size', file.size);
+      return api.post(`/tasks/${taskId}/document`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    return api.post(`/tasks/${taskId}/document`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  getDocumentUrl: (taskId, download = false) => {
+    return `/api/v1/tasks/${taskId}/document${download ? '?download=true' : ''}`;
+  },
+  fetchDocumentBlob: (taskId, download = false) =>
+    api.get(`/tasks/${taskId}/document`, { params: download ? { download: true } : {}, responseType: 'blob' }),
   fetchDocumentText: (taskId) =>
     api.get(`/tasks/${taskId}/document`, { responseType: 'text' }),
+  getDownloadTicketUrl: async (taskId, download = true) => {
+    const res = await authAPI.getDownloadTicket('task_doc', taskId);
+    return `/api/v1/tasks/${taskId}/document?ticket=${encodeURIComponent(res.data.ticket)}${download ? '&download=true' : ''}`;
+  },
   downloadDocument: async (taskId, fallbackFilename = 'task-document') => {
     const res = await api.get(`/tasks/${taskId}/document`, {
       params: { download: true },
@@ -127,12 +218,51 @@ export const tasksAPI = {
 export const submissionsAPI = {
   list: (params) => api.get('/submissions', { params }),
   get: (id) => api.get(`/submissions/${id}`),
-  submitWork: (formData) => api.post('/submissions', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-  }),
+  submitWork: async (formData) => {
+    const files = formData?.getAll ? formData.getAll('files') : [];
+    const singleFile = formData?.get ? formData.get('file') : null;
+    const targetFile = (files && files.length > 0 && files[0] instanceof File) ? files[0] : (singleFile instanceof File ? singleFile : null);
+    if (targetFile) {
+      const taskId = formData.get('task_id');
+      const uploadRes = await storageAPI.uploadDirect({
+        file: targetFile,
+        category: 'submission_file',
+        resourceId: taskId,
+      });
+      if (formData.delete) {
+        formData.delete('files');
+        formData.delete('file');
+      }
+      formData.append('storage_key', uploadRes.fileKey);
+      formData.append('storage_file_name', targetFile.name);
+      formData.append('storage_file_size', targetFile.size);
+    }
+    return api.post('/submissions', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
   withdraw: (id) => api.post(`/submissions/${id}/withdraw`),
   review: (id, data) => api.post(`/submissions/${id}/review`, data),
   getDownloadUrl: (fileId) => `/api/v1/submissions/files/${fileId}/download`,
+  fetchFileBlob: (fileId) =>
+    api.get(`/submissions/files/${fileId}/download`, { responseType: 'blob' }),
+  getDownloadTicketUrl: async (fileId) => {
+    const res = await authAPI.getDownloadTicket('submission_file', fileId);
+    return `/api/v1/submissions/files/${fileId}/download?ticket=${encodeURIComponent(res.data.ticket)}`;
+  },
+  downloadSubmissionFile: async (fileId, fallbackFilename = 'submission-file') => {
+    const res = await api.get(`/submissions/files/${fileId}/download`, {
+      responseType: 'blob',
+    });
+    const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', fallbackFilename);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+  },
 };
 
 export const announcementsAPI = {
@@ -178,22 +308,62 @@ export const sessionsAPI = {
 
 export const sessionResourcesAPI = {
   listAll: (params) => api.get('/sessions/resources', { params }),
-  upload: (sessionId, formData, config = {}) =>
-    api.post(`/sessions/${sessionId}/resources/upload`, formData, {
+  upload: async (sessionId, formData, config = {}) => {
+    const file = formData?.get ? formData.get('file') : null;
+    if (file instanceof File) {
+      const uploadRes = await storageAPI.uploadDirect({
+        file,
+        category: 'session_resource',
+        resourceId: sessionId,
+        onProgress: (p) => config?.onUploadProgress?.({ loaded: p, total: 100 }),
+      });
+      if (formData.delete) formData.delete('file');
+      formData.append('storage_key', uploadRes.fileKey);
+      formData.append('file_name', file.name);
+      formData.append('file_size', file.size);
+    }
+    return api.post(`/sessions/${sessionId}/resources/upload`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       ...config,
-    }),
+    });
+  },
   createLink: (sessionId, data) => api.post(`/sessions/${sessionId}/resources/link`, data),
   update: (sessionId, resourceId, data) => api.put(`/sessions/${sessionId}/resources/${resourceId}`, data),
-  replaceFile: (sessionId, resourceId, formData, config = {}) =>
-    api.post(`/sessions/${sessionId}/resources/${resourceId}/replace-file`, formData, {
+  replaceFile: async (sessionId, resourceId, formData, config = {}) => {
+    const file = formData?.get ? formData.get('file') : null;
+    if (file instanceof File) {
+      const uploadRes = await storageAPI.uploadDirect({
+        file,
+        category: 'session_resource',
+        resourceId: sessionId,
+        onProgress: (p) => config?.onUploadProgress?.({ loaded: p, total: 100 }),
+      });
+      const fd = new FormData();
+      fd.append('storage_key', uploadRes.fileKey);
+      fd.append('file_name', file.name);
+      fd.append('file_size', file.size);
+      return api.post(`/sessions/${sessionId}/resources/${resourceId}/replace-file`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        ...config,
+      });
+    }
+    return api.post(`/sessions/${sessionId}/resources/${resourceId}/replace-file`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       ...config,
-    }),
+    });
+  },
   delete: (sessionId, resourceId) => api.delete(`/sessions/${sessionId}/resources/${resourceId}`),
   getFileUrl: (sessionId, resourceId, download = false) => {
-    const token = localStorage.getItem('hub_token') || '';
-    return `/api/v1/sessions/${sessionId}/resources/${resourceId}/file?token=${encodeURIComponent(token)}${download ? '&download=true' : ''}`;
+    return `/api/v1/sessions/${sessionId}/resources/${resourceId}/file${download ? '?download=true' : ''}`;
+  },
+  fetchFileBlob: (sessionId, resourceId, download = false) =>
+    api.get(`/sessions/${sessionId}/resources/${resourceId}/file`, {
+      params: download ? { download: true } : {},
+      responseType: 'blob',
+    }),
+  getDownloadTicketUrl: async (sessionId, resourceId, download = true) => {
+    const res = await authAPI.getDownloadTicket('session_resource', `${sessionId}:${resourceId}`);
+    return `/api/v1/sessions/${sessionId}/resources/${resourceId}/file?ticket=${encodeURIComponent(res.data.ticket)}${download ? '&download=true' : ''}`;
   },
   fetchTextContent: (sessionId, resourceId) =>
     api.get(`/sessions/${sessionId}/resources/${resourceId}/file`, { responseType: 'text' }),
@@ -214,36 +384,38 @@ export const sessionResourcesAPI = {
 
 export const resolveBadgeArtworkUrl = (artworkUrl) => {
   if (!artworkUrl || typeof artworkUrl !== 'string') return null;
-  if (artworkUrl.startsWith('blob:') || artworkUrl.startsWith('data:')) {
-    return artworkUrl;
-  }
-  if (artworkUrl.startsWith('/api/v1/badges/verify/')) {
-    return artworkUrl;
-  }
-  if (artworkUrl.startsWith('/api/')) {
-    const token =
-      typeof window !== 'undefined'
-        ? localStorage.getItem('hub_token') || localStorage.getItem('token') || ''
-        : '';
-    if (!token || artworkUrl.includes('token=')) return artworkUrl;
-    const sep = artworkUrl.includes('?') ? '&' : '?';
-    return `${artworkUrl}${sep}token=${encodeURIComponent(token)}`;
-  }
   return artworkUrl;
 };
 
 export const badgesAPI = {
   list: (params) => api.get('/badges', { params }),
   get: (id) => api.get(`/badges/${id}`),
-  create: (formData) =>
-    api.post('/badges', formData, {
+  create: async (formData) => {
+    const artwork = formData?.get ? formData.get('artwork') : null;
+    if (artwork instanceof File && artwork.size > 0) {
+      const uploadRes = await storageAPI.uploadDirect({ file: artwork, category: 'badge_artwork' });
+      if (formData.delete) formData.delete('artwork');
+      formData.append('storage_key', uploadRes.fileKey);
+    }
+    return api.post('/badges', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+    });
+  },
   update: (id, data) => api.put(`/badges/${id}`, data),
-  uploadArtwork: (id, formData) =>
-    api.post(`/badges/${id}/artwork`, formData, {
+  uploadArtwork: async (id, formData) => {
+    const artwork = formData?.get ? formData.get('artwork') : null;
+    if (artwork instanceof File && artwork.size > 0) {
+      const uploadRes = await storageAPI.uploadDirect({ file: artwork, category: 'badge_artwork', resourceId: id });
+      const fd = new FormData();
+      fd.append('storage_key', uploadRes.fileKey);
+      return api.post(`/badges/${id}/artwork`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    return api.post(`/badges/${id}/artwork`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+    });
+  },
   updateStatus: (id, status) => api.patch(`/badges/${id}/status`, { status }),
   delete: (id) => api.delete(`/badges/${id}`),
   getAwards: (params) => api.get('/badges/awards', { params }),
@@ -281,25 +453,65 @@ export const curriculumAPI = {
   getResourceConfig: () => api.get('/curriculum/resources/config'),
   listResources: (params) => api.get('/curriculum/resources', { params }),
   createLinkResource: (data) => api.post('/curriculum/resources/link', data),
-  uploadResource: (formData, config = {}) => api.post('/curriculum/resources/upload', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-    ...config,
-  }),
+  uploadResource: async (formData, config = {}) => {
+    const file = formData?.get ? formData.get('file') : null;
+    if (file instanceof File) {
+      const uploadRes = await storageAPI.uploadDirect({
+        file,
+        category: 'curriculum_resource',
+        onProgress: (p) => config?.onUploadProgress?.({ loaded: p, total: 100 }),
+      });
+      if (formData.delete) formData.delete('file');
+      formData.append('storage_key', uploadRes.fileKey);
+      formData.append('file_name', file.name);
+      formData.append('file_size', file.size);
+    }
+    return api.post('/curriculum/resources/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      ...config,
+    });
+  },
   updateResource: (id, data) => api.put(`/curriculum/resources/${id}`, data),
-  replaceResourceFile: (id, formData, config = {}) => api.post(`/curriculum/resources/${id}/replace-file`, formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-    ...config,
-  }),
+  replaceResourceFile: async (id, formData, config = {}) => {
+    const file = formData?.get ? formData.get('file') : null;
+    if (file instanceof File) {
+      const uploadRes = await storageAPI.uploadDirect({
+        file,
+        category: 'curriculum_resource',
+        resourceId: id,
+        onProgress: (p) => config?.onUploadProgress?.({ loaded: p, total: 100 }),
+      });
+      const fd = new FormData();
+      fd.append('storage_key', uploadRes.fileKey);
+      fd.append('file_name', file.name);
+      fd.append('file_size', file.size);
+      return api.post(`/curriculum/resources/${id}/replace-file`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        ...config,
+      });
+    }
+    return api.post(`/curriculum/resources/${id}/replace-file`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      ...config,
+    });
+  },
   archiveResource: (id) => api.patch(`/curriculum/resources/${id}/archive`),
   restoreResource: (id) => api.patch(`/curriculum/resources/${id}/restore`),
   deleteResource: (id, permanent = false) => api.delete(`/curriculum/resources/${id}`, { params: { permanent } }),
   getResourcePreviewUrl: (id) => {
-    const token = localStorage.getItem('hub_token') || '';
-    return `/api/v1/curriculum/resources/${id}/download?token=${encodeURIComponent(token)}`;
+    return `/api/v1/curriculum/resources/${id}/download`;
   },
   getResourceDownloadUrl: (id, download = true) => {
-    const token = localStorage.getItem('hub_token') || '';
-    return `/api/v1/curriculum/resources/${id}/download?token=${encodeURIComponent(token)}${download ? '&download=true' : ''}`;
+    return `/api/v1/curriculum/resources/${id}/download${download ? '?download=true' : ''}`;
+  },
+  fetchResourceBlob: (id, download = false) =>
+    api.get(`/curriculum/resources/${id}/download`, {
+      params: download ? { download: true } : {},
+      responseType: 'blob',
+    }),
+  getDownloadTicketUrl: async (id, download = true) => {
+    const res = await authAPI.getDownloadTicket('curriculum_resource', id);
+    return `/api/v1/curriculum/resources/${id}/download?ticket=${encodeURIComponent(res.data.ticket)}${download ? '&download=true' : ''}`;
   },
   fetchResourceTextContent: (id) =>
     api.get(`/curriculum/resources/${id}/download`, { responseType: 'text' }),
@@ -340,6 +552,48 @@ export const curriculumAPI = {
   updateStarAward: (id, data) => api.put(`/curriculum/star-awards/${id}`, data),
   getMyStarAwards: (params) => api.get('/curriculum/star-awards/my', { params }),
   markStarAwardSeen: (id) => api.post(`/curriculum/star-awards/${id}/mark-seen`),
+};
+
+const _blobUrlCache = new Map();
+
+export const getCachedBlobUrl = (url) => {
+  if (!url || typeof url !== 'string') return null;
+  return _blobUrlCache.get(url) || null;
+};
+
+export const invalidateBlobUrl = (url) => {
+  if (!url) {
+    _blobUrlCache.forEach((blob) => URL.revokeObjectURL(blob));
+    _blobUrlCache.clear();
+    return;
+  }
+  const existing = _blobUrlCache.get(url);
+  if (existing) {
+    URL.revokeObjectURL(existing);
+    _blobUrlCache.delete(url);
+  }
+};
+
+export const fetchAuthenticatedBlob = async (url) => {
+  if (!url || typeof url !== 'string') return null;
+  if (url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('/api/v1/badges/verify/')) {
+    return url;
+  }
+  if (!url.startsWith('/api/') && !url.startsWith('api/')) return url;
+  if (_blobUrlCache.has(url)) return _blobUrlCache.get(url);
+
+  try {
+    const requestPath = url.replace(/^\/?api(\/v1)?/, '');
+    const res = await api.get(requestPath, { responseType: 'blob' });
+    if (res.data?.type && res.data.type.includes('json')) {
+      return null;
+    }
+    const blobUrl = URL.createObjectURL(res.data);
+    _blobUrlCache.set(url, blobUrl);
+    return blobUrl;
+  } catch {
+    return null;
+  }
 };
 
 export default api;

@@ -6,6 +6,7 @@ import {
   authAPI,
   resolveBadgeArtworkUrl,
 } from '../../services/api';
+import { SecureBadgeArtwork } from '../common/SecureBadgeArtwork';
 import { useAuth } from '../../context/AuthContext';
 import { LoadingSpinner } from '../common/StatCard';
 import Button from '../common/Button';
@@ -223,11 +224,10 @@ export const StudentSessionsView = ({
                       {paddedNum}
                     </span>
                     <span
-                      className={`inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-bold ${
-                        isCompleted
-                          ? 'bg-[var(--status-success-bg)] text-[var(--status-success-text)]'
-                          : 'bg-[var(--color-accent-light)] text-[var(--color-accent-text)]'
-                      }`}
+                      className={`inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-bold ${isCompleted
+                        ? 'bg-[var(--status-success-bg)] text-[var(--status-success-text)]'
+                        : 'bg-[var(--color-accent-light)] text-[var(--color-accent-text)]'
+                        }`}
                     >
                       {status}
                     </span>
@@ -301,11 +301,10 @@ export const StudentSessionsView = ({
                       Phase {selectedSession.phase_number} · Week {selectedSession.week_number}
                     </span>
                     <span
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                        status === 'Completed'
-                          ? 'bg-[var(--status-success-bg)] text-[var(--status-success-text)]'
-                          : 'bg-[var(--color-accent-light)] text-[var(--color-accent-text)]'
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${status === 'Completed'
+                        ? 'bg-[var(--status-success-bg)] text-[var(--status-success-text)]'
+                        : 'bg-[var(--color-accent-light)] text-[var(--color-accent-text)]'
+                        }`}
                     >
                       {status}
                     </span>
@@ -612,11 +611,10 @@ export const StudentResourcesView = ({
               key={key}
               type="button"
               onClick={() => setTypeFilter(key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                typeFilter === key
-                  ? 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)] font-bold'
-                  : 'bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-              }`}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${typeFilter === key
+                ? 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)] font-bold'
+                : 'bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+                }`}
             >
               {label}
             </button>
@@ -789,11 +787,10 @@ export const StudentDomainsView = ({ currentDomain, enrolledDomains = [], onSele
             return (
               <article
                 key={dId}
-                className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 transition-all ${
-                  isActive
-                    ? 'border-[var(--color-accent)] bg-[var(--surface-card)] ring-2 ring-[var(--color-accent)]/15'
-                    : 'border-[var(--border-color)] bg-[var(--surface-card)] hover:border-[var(--border-accent)]'
-                }`}
+                className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 transition-all ${isActive
+                  ? 'border-[var(--color-accent)] bg-[var(--surface-card)] ring-2 ring-[var(--color-accent)]/15'
+                  : 'border-[var(--border-color)] bg-[var(--surface-card)] hover:border-[var(--border-accent)]'
+                  }`}
                 style={{ boxShadow: 'var(--card-shadow)' }}
               >
                 <div className="space-y-3">
@@ -974,7 +971,7 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
               const desc = item.badge_description || item.description || item.notes || item.badge?.description || 'Awarded for verified practical completion.';
               const awardedDate = item.awarded_at || item.created_at;
               const verifyId = item.verification_id || item.verification_code;
-              const artworkSrc = resolveBadgeArtworkUrl(item.artwork_url);
+              const artworkSrc = resolveBadgeArtworkUrl(item.artwork_url || item.badge?.artwork_url || item.badge_artwork_url);
 
               return (
                 <article
@@ -986,10 +983,10 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                     <div className="flex items-start justify-between gap-3">
                       {artworkSrc ? (
                         <div className="h-20 w-20 rounded-2xl border border-[var(--border-color)] bg-[var(--surface-subtle)] p-1.5 flex items-center justify-center overflow-hidden shrink-0">
-                          <img
+                          <SecureBadgeArtwork
                             src={artworkSrc}
                             alt={title}
-                            className="h-full w-full object-contain"
+                            imgClassName="h-full w-full object-contain"
                           />
                         </div>
                       ) : (
@@ -997,6 +994,7 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                           <Award className="w-6 h-6" />
                         </span>
                       )}
+
                       <div className="flex flex-col items-end gap-1">
                         <StatusPill>Earned</StatusPill>
                         {item.category && (
@@ -1006,10 +1004,12 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                         )}
                       </div>
                     </div>
+
                     <div>
                       <h3 className="text-base font-extrabold text-[var(--text-primary)]">{title}</h3>
                       <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">{desc}</p>
                     </div>
+
                     <div className="rounded-xl bg-[var(--surface-subtle)] border border-[var(--border-subtle)] px-3 py-1">
                       {item.domain_name && <InfoRow label="Domain" value={item.domain_name} />}
                       {item.difficulty_level && <InfoRow label="Difficulty" value={item.difficulty_level} />}
@@ -1054,7 +1054,7 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
               const isEarned = myBadges.some(
                 (m) => (m.badge_id && m.badge_id === b.id) || (m.badge_code && m.badge_code === b.code)
               );
-              const artworkSrc = resolveBadgeArtworkUrl(b.artwork_url);
+              const artworkSrc = resolveBadgeArtworkUrl(b.artwork_url || b.badge?.artwork_url || b.badge_artwork_url);
               return (
                 <div
                   key={b.id}
@@ -1068,10 +1068,10 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                           isEarned ? '' : 'opacity-80 grayscale-[20%]'
                         }`}
                       >
-                        <img
+                        <SecureBadgeArtwork
                           src={artworkSrc}
                           alt={b.title || b.name}
-                          className="h-full w-full object-contain"
+                          imgClassName="h-full w-full object-contain"
                         />
                       </div>
                     ) : (
@@ -1079,6 +1079,7 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                         {isEarned ? <Award className="w-4 h-4 text-[var(--color-accent-text)]" /> : <Lock className="w-4 h-4" />}
                       </span>
                     )}
+
                     <div className="flex flex-col items-end gap-1">
                       <StatusPill tone={isEarned ? 'success' : 'neutral'}>
                         {isEarned ? 'Earned' : 'Available'}
@@ -1093,6 +1094,7 @@ export const StudentAchievementsView = ({ currentDomain, enrolledDomains = [], d
                       )}
                     </div>
                   </div>
+
                   <div>
                     <h3 className="text-sm font-extrabold text-[var(--text-primary)]">{b.title || b.name}</h3>
                     <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">

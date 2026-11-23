@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -17,6 +17,12 @@ from app.models.domain import Domain
 from app.models.domain_membership import DomainMembership, MembershipStatus, DomainRole
 from app.models.student_profile import StudentProfile
 from app.models.audit_log import AuditLog
+from app.models.task import Task
+from app.models.learning_session import LearningSession
+from app.models.curriculum import CurriculumResource
+from app.models.submission_file import SubmissionFile
+from app.models.badge import Badge, StudentBadge
+from app.config import settings
 from app.schemas.user import UserLogin, TokenResponse, UserResponse, InviteStudentResponse
 from app.services.auth_service import (
     hash_password,
@@ -27,7 +33,9 @@ from app.services.auth_service import (
 )
 from app.services.audit_service import log_audit
 from app.services.email_service import email_service
-from app.services.file_service import save_upload, get_file_path, delete_file
+from app.services.file_service import save_upload, get_file_path, delete_file, get_file_response, is_storage_key
+from app.services.ticket_service import ticket_service, get_ticket_service
+from app.services.task_progress_service import verify_student_task_access
 from app.middleware.auth import (
     get_current_user,
     require_active,
@@ -35,6 +43,7 @@ from app.middleware.auth import (
     require_admin,
     require_domain_admin_access,
     get_authorized_domain_ids,
+    resolve_user_from_ticket_or_credentials,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -81,6 +90,212 @@ class PasswordResetRequest(BaseModel):
 class PasswordResetConfirm(BaseModel):
     token: str
     new_password: str
+
+
+class DownloadTicketRequest(BaseModel):
+    resource_type: str
+    resource_id: str
+
+
+class DownloadTicketResponse(BaseModel):
+    ticket: str
+    expires_in: int
+    download_url: str
+
+
+def validate_resource_authorization(
+    resource_type: str,
+    resource_id: str,
+    current_user: User,
+    db: Session,
+) -> None:
+    """Validate resource existence and user permissions prior to ticket issuance."""
+    if resource_type == "task_doc":
+        try:
+            task_id = int(resource_id)
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid task ID")
+        task = db.query(Task).filter(Task.id == task_id).first()
+        if not task:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+        if task.is_archived:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot access documents for an archived task")
+        if current_user.role == UserRole.student:
+            if not verify_student_task_access(db, current_user, task):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: You are not authorized to access this task document.")
+        else:
+            require_domain_admin_access(current_user, task.domain_id, db)
+
+    elif resource_type == "session_resource":
+        if ":" in resource_id:
+            sess_id_str, res_id = resource_id.split(":", 1)
+            try:
+                session_id = int(sess_id_str)
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session ID in resource identifier")
+        else:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="session_resource identifier must be 'sessionId:resourceId'")
+
+        session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
+        if not session_obj:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+        target_resource = None
+        for r in (session_obj.resources or []):
+            if isinstance(r, dict) and r.get("id") == res_id:
+                target_resource = r
+                break
+        if not target_resource:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found in session")
+
+        if current_user.is_admin:
+            require_domain_admin_access(current_user, session_obj.domain_id, db)
+        elif current_user.role == UserRole.student:
+            if session_obj.domain_id is not None:
+                enrolled = db.query(DomainMembership).filter(
+                    DomainMembership.user_id == current_user.id,
+                    DomainMembership.domain_id == session_obj.domain_id,
+                    DomainMembership.status == MembershipStatus.active,
+                ).first()
+                if not enrolled:
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: You are not enrolled in this domain.")
+            if not session_obj.is_published or session_obj.is_archived:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: This session is not currently published.")
+            if target_resource.get("status") == "draft":
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access Denied: This resource is in draft status.")
+
+    elif resource_type == "curriculum_resource":
+        try:
+            curr_res_id = int(resource_id)
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid curriculum resource ID")
+        res = db.query(CurriculumResource).filter(CurriculumResource.id == curr_res_id).first()
+        if not res:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource file not found.")
+        if current_user.is_admin:
+            require_domain_admin_access(current_user, res.domain_id, db)
+        elif current_user.role == UserRole.student:
+            if not res.is_published or res.is_archived:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Resource is not published.")
+            has_membership = db.query(DomainMembership).filter(
+                DomainMembership.user_id == current_user.id,
+                DomainMembership.domain_id == res.domain_id,
+                DomainMembership.status == MembershipStatus.active,
+            ).first()
+            if not has_membership:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You must be an active student of this domain to access this resource.")
+        else:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+
+    elif resource_type == "submission_file":
+        try:
+            file_id = int(resource_id)
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid submission file ID")
+        sub_file = db.query(SubmissionFile).filter(SubmissionFile.id == file_id).first()
+        if not sub_file:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File record not found")
+        sub = sub_file.submission
+        if current_user.is_admin:
+            task_domain_id = sub.task.domain_id if (sub and sub.task) else None
+            require_domain_admin_access(current_user, task_domain_id, db)
+        elif not sub or sub.submitted_by != current_user.id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    elif resource_type == "badge_artwork":
+        try:
+            badge_id = int(resource_id)
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid badge ID")
+        badge = db.query(Badge).filter(Badge.id == badge_id).first()
+        if not badge or not badge.image_stored_path:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge artwork not found")
+        badge_status = badge.status or "published"
+        if current_user.role in (UserRole.super_admin, UserRole.main_admin):
+            pass
+        elif current_user.role == UserRole.domain_admin:
+            authorized_ids = get_authorized_domain_ids(current_user, db)
+            if badge.domain_id is not None and badge.domain_id not in authorized_ids:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view this badge artwork.")
+            if badge.domain_id is None and badge_status == "draft":
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view global draft badge artwork.")
+        else:
+            has_earned = db.query(StudentBadge).filter(
+                StudentBadge.badge_id == badge.id,
+                StudentBadge.user_id == current_user.id,
+                StudentBadge.revoked_at.is_(None),
+            ).first() is not None
+            if badge_status == "draft":
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Draft badge artwork is restricted to administrators.")
+            if badge_status == "archived" and not has_earned:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Archived badge artwork is not publicly available.")
+            if badge_status == "published" and badge.domain_id is not None and not has_earned:
+                enrolled_ids = [r[0] for r in db.query(DomainMembership.domain_id).filter(
+                    DomainMembership.user_id == current_user.id,
+                    DomainMembership.status == MembershipStatus.active
+                ).all()]
+                if badge.domain_id not in enrolled_ids:
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Badge belongs to a domain you are not enrolled in.")
+    elif resource_type == "avatar":
+        try:
+            target_uid = int(resource_id)
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid user ID for avatar")
+        target_user = db.query(User).filter(User.id == target_uid).first()
+        if not target_user or not target_user.avatar_path:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found")
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported resource type: '{resource_type}'. Supported types: task_doc, session_resource, curriculum_resource, submission_file, badge_artwork, avatar"
+        )
+
+
+@router.post("/download-ticket", response_model=DownloadTicketResponse)
+def create_download_ticket(
+    req: DownloadTicketRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_active),
+):
+    """Issue a short-lived, cryptographically random, single-use download ticket.
+    Strictly verifies resource existence and resource-level authorization before issuance.
+    """
+    validate_resource_authorization(req.resource_type, req.resource_id, current_user, db)
+    ttl = int(getattr(settings, "DOWNLOAD_TICKET_TTL_SECONDS", 60))
+    raw_ticket = get_ticket_service().issue_ticket(
+        user_id=current_user.id,
+        resource_type=req.resource_type,
+        resource_id=req.resource_id,
+        ttl_seconds=float(ttl),
+    )
+    if not raw_ticket:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Ticket issuance temporarily unavailable. Please try again.",
+        )
+
+    # Build download URL based on resource type
+    if req.resource_type == "task_doc":
+        download_url = f"/api/v1/tasks/{req.resource_id}/document?ticket={raw_ticket}&download=true"
+    elif req.resource_type == "session_resource":
+        sess_id, r_id = req.resource_id.split(":", 1)
+        download_url = f"/api/v1/sessions/{sess_id}/resources/{r_id}/file?ticket={raw_ticket}&download=true"
+    elif req.resource_type == "curriculum_resource":
+        download_url = f"/api/v1/curriculum/resources/{req.resource_id}/download?ticket={raw_ticket}&download=true"
+    elif req.resource_type == "submission_file":
+        download_url = f"/api/v1/submissions/files/{req.resource_id}/download?ticket={raw_ticket}"
+    elif req.resource_type == "badge_artwork":
+        download_url = f"/api/v1/badges/{req.resource_id}/artwork?ticket={raw_ticket}"
+    elif req.resource_type == "avatar":
+        download_url = f"/api/v1/auth/avatars/{req.resource_id}?ticket={raw_ticket}"
+    else:
+        download_url = f"?ticket={raw_ticket}"
+
+    return DownloadTicketResponse(
+        ticket=raw_ticket,
+        expires_in=ttl,
+        download_url=download_url,
+    )
 
 
 @router.post("/register", response_model=InviteStudentResponse, status_code=status.HTTP_201_CREATED)
@@ -452,35 +667,57 @@ def update_current_user_profile(
 
 @router.post("/me/avatar")
 async def upload_profile_avatar(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
     current_user: User = Depends(require_active),
     db: Session = Depends(get_db),
 ):
-    """Upload or replace the currently authenticated user's profile picture (JPEG, PNG, WebP, max 5 MB)."""
-    filename = file.filename or ""
-    ext = Path(filename).suffix.lower()
-    content_type = (file.content_type or "").lower()
-
-    if ext not in ALLOWED_AVATAR_EXTENSIONS:
+    """Upload or replace the currently authenticated user's profile picture (JPEG, PNG, WebP, max 5 MB).
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
+    if not file and not storage_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported image format. Please upload a JPEG, PNG, or WebP image.",
+            detail="Either 'file' or 'storage_key' must be provided.",
         )
-
-    if content_type and content_type not in ALLOWED_AVATAR_MIMES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid image MIME type. Only JPEG, PNG, and WebP images are allowed.",
-        )
-
-    try:
-        saved = await save_upload(file, subfolder="avatars", max_bytes=MAX_AVATAR_BYTES)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     old_avatar_path = current_user.avatar_path
-    current_user.avatar_path = saved["stored_path"]
-    current_user.avatar_updated_at = datetime.now(timezone.utc)
+
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("avatar")
+        if not storage_key.startswith(f"avatars/{current_user.id}/") and not storage_key.startswith("avatars/"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Storage key does not match user avatar path.")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar object was not found in storage.")
+        current_user.avatar_path = storage_key
+        current_user.avatar_updated_at = datetime.now(timezone.utc)
+        saved_info = {"size_bytes": 0, "mime_type": "image/png"}
+    else:
+        filename = file.filename or ""
+        ext = Path(filename).suffix.lower()
+        content_type = (file.content_type or "").lower()
+
+        if ext not in ALLOWED_AVATAR_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported image format. Please upload a JPEG, PNG, or WebP image.",
+            )
+
+        if content_type and content_type not in ALLOWED_AVATAR_MIMES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid image MIME type. Only JPEG, PNG, and WebP images are allowed.",
+            )
+
+        try:
+            saved = await save_upload(file, subfolder="avatars", max_bytes=MAX_AVATAR_BYTES, category="avatar", resource_id=str(current_user.id))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        current_user.avatar_path = saved["stored_path"]
+        current_user.avatar_updated_at = datetime.now(timezone.utc)
+        saved_info = {"size_bytes": saved["size_bytes"], "mime_type": saved["mime_type"]}
 
     db.add(
         AuditLog(
@@ -488,7 +725,7 @@ async def upload_profile_avatar(
             action="UPDATE_AVATAR",
             entity_type="user",
             entity_id=current_user.id,
-            details={"size_bytes": saved["size_bytes"], "mime_type": saved["mime_type"]},
+            details=saved_info,
         )
     )
     db.commit()
@@ -536,25 +773,41 @@ def delete_profile_avatar(
 @router.get("/avatars/{user_id}")
 def get_user_avatar(
     user_id: int,
+    ticket: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(_get_user_for_avatar),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_avatar_bearer),
 ):
-    """Serve a user's stored profile picture securely for authenticated portal sessions."""
+    """Serve a user's stored profile picture securely for authenticated portal sessions.
+    Requires Bearer authorization or a valid single-use ticket.
+    Zero JWT query-string tokens permitted.
+    """
+    _current_user = resolve_user_from_ticket_or_credentials(
+        credentials=credentials,
+        ticket=ticket,
+        resource_type="avatar",
+        resource_id=user_id,
+        db=db,
+    )
     target_user = db.query(User).filter(User.id == user_id).first()
     if not target_user or not target_user.avatar_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found")
 
+    ext = Path(target_user.avatar_path).suffix.lower()
+    media_type = AVATAR_MEDIA_TYPES.get(ext, "image/png")
+
     try:
-        file_path = get_file_path(target_user.avatar_path)
+        return get_file_response(
+            stored_path=target_user.avatar_path,
+            filename=f"avatar_{user_id}{ext}",
+            download=False,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, max-age=3600, must-revalidate",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     except (FileNotFoundError, PermissionError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile picture not found")
-
-    media_type = AVATAR_MEDIA_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
-    return FileResponse(
-        path=file_path,
-        media_type=media_type,
-        headers={"Cache-Control": "private, max-age=3600"},
-    )
 
 
 @router.post("/forgot-password")

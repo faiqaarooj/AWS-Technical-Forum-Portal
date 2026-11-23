@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 import logging
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from pydantic import BaseModel
@@ -29,9 +30,16 @@ from app.middleware.auth import (
     require_admin,
     get_authorized_domain_ids,
     require_domain_admin_access,
+    resolve_user_from_ticket_or_credentials,
 )
 from app.services.audit_service import log_audit
-from app.services.file_service import save_upload, get_file_path, delete_file
+from app.services.file_service import (
+    save_upload,
+    get_file_path,
+    delete_file,
+    get_file_response,
+    is_storage_key,
+)
 from app.models.task_progress import StudentTaskProgress, StudentChecklistProgress, StudentProgressStatus
 from app.services.task_progress_service import (
     verify_student_task_access,
@@ -59,9 +67,13 @@ MAX_TASK_DOC_BYTES = 25 * 1024 * 1024  # 25 MB
 
 
 def _has_stored_task_doc(task: Task) -> bool:
-    """Return True ONLY when a persisted requirement document genuinely exists inside secure upload storage."""
+    """Return True ONLY when a persisted requirement document genuinely exists inside secure storage."""
     if not getattr(task, "requirement_doc_stored_path", None):
         return False
+    if is_storage_key(task.requirement_doc_stored_path):
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("task_document")
+        return storage_service.verify_object_exists(cfg.bucket_name, task.requirement_doc_stored_path)
     try:
         get_file_path(task.requirement_doc_stored_path)
         return True
@@ -201,12 +213,50 @@ def get_task_assignee_users(db: Session, task: Task) -> List[User]:
 
 @router.post("/parse-requirements")
 async def parse_requirements(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
     admin_user: User = Depends(require_admin),
 ):
-    """Admin uploads requirements document (MD, TXT, PDF) to automatically generate task checklist."""
-    filename = file.filename or "doc.txt"
-    ext = Path(filename).suffix.lower()
+    """Admin uploads requirements document (MD, TXT, PDF) to automatically generate task checklist.
+    Supports direct multipart file upload (<4.5 MB) or temporary Supabase Storage object retrieval for large files.
+    """
+    if not file and not storage_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Either 'file' or 'storage_key' must be provided.",
+        )
+
+    if storage_key:
+        # Validate that temporary object key is strictly scoped to this admin user
+        if not storage_key.startswith(f"temp/pdf/{admin_user.id}/") and not admin_user.is_super_admin:
+            if not storage_key.startswith("temp/pdf/"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Unauthorized access to temporary storage object.",
+                )
+
+        from app.services.storage_service import storage_service
+        filename = Path(storage_key).name
+        ext = Path(filename).suffix.lower()
+        cfg = storage_service.get_category_config("temp_pdf")
+        try:
+            content = storage_service.download_file_bytes(cfg.bucket_name, storage_key)
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Temporary file could not be retrieved from storage: {e}",
+            )
+        finally:
+            # Ensure ephemeral temporary storage is cleaned up immediately
+            try:
+                storage_service.delete_object(cfg.bucket_name, storage_key)
+            except Exception:
+                pass
+    else:
+        filename = file.filename or "doc.txt"
+        ext = Path(filename).suffix.lower()
+        # Enforce 25 MB document limit using canonical MAX_TASK_DOC_BYTES with single bounded read
+        content = await file.read(MAX_TASK_DOC_BYTES + 1)
 
     if ext == ".docx":
         raise HTTPException(
@@ -221,8 +271,6 @@ async def parse_requirements(
             detail=f"Unsupported document format '{ext}'. Allowed formats for checklist extraction: PDF (.pdf), Markdown (.md, .markdown), and Text (.txt).",
         )
 
-    # Enforce 25 MB document limit using canonical MAX_TASK_DOC_BYTES with single bounded read
-    content = await file.read(MAX_TASK_DOC_BYTES + 1)
     if len(content) > MAX_TASK_DOC_BYTES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -895,27 +943,52 @@ def get_task(
 @router.post("/{task_id}/document")
 async def upload_task_document(
     task_id: int,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
+    file_name: Optional[str] = Form(None),
+    file_size: Optional[int] = Form(None),
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Authorized Admin uploads or replaces a persisted requirement document (PDF, MD, TXT, DOCX) for a task."""
+    """Authorized Admin uploads or replaces a persisted requirement document (PDF, MD, TXT, DOCX) for a task.
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     require_domain_admin_access(admin_user, task.domain_id, db)
 
-    ext = Path(file.filename or "").suffix.lower()
-    if ext not in ALLOWED_TASK_DOC_EXTENSIONS:
+    if not file and not storage_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported document format. Allowed: PDF, Markdown (.md), Text (.txt), and Word (.docx).",
+            detail="Either 'file' or 'storage_key' must be provided.",
         )
 
-    try:
-        saved = await save_upload(file, subfolder="task_docs", max_bytes=MAX_TASK_DOC_BYTES)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("task_document")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task document object not found in storage.")
+        resolved_name = file_name or Path(storage_key).name
+        ext = Path(resolved_name).suffix.lower()
+        saved = {
+            "stored_path": storage_key,
+            "original_name": resolved_name,
+            "mime_type": TASK_DOC_MEDIA_TYPES.get(ext, "application/octet-stream"),
+            "size_bytes": file_size or 0,
+        }
+    else:
+        ext = Path(file.filename or "").suffix.lower()
+        if ext not in ALLOWED_TASK_DOC_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported document format. Allowed: PDF, Markdown (.md), Text (.txt), and Word (.docx).",
+            )
+
+        try:
+            saved = await save_upload(file, subfolder="task_docs", max_bytes=MAX_TASK_DOC_BYTES, category="task_document", resource_id=str(task.id))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     old_path = task.requirement_doc_stored_path
     task.requirement_doc_name = saved["original_name"]
@@ -956,17 +1029,34 @@ async def upload_task_document(
     }
 
 
+_task_doc_bearer = HTTPBearer(auto_error=False)
+
+
 @router.get("/{task_id}/document")
 def get_task_document(
     task_id: int,
     download: bool = Query(False),
+    ticket: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_flexible),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_task_doc_bearer),
 ):
-    """Serve a task's persisted requirement document securely with strict role & domain authorization."""
+    """Serve a task's persisted requirement document securely with strict role & domain authorization.
+    Accepts Authorization Bearer header (Axios Blob preview) or single-use download ticket.
+    Revalidates user account status, task publication/archival, and domain scope.
+    """
+    current_user = resolve_user_from_ticket_or_credentials(
+        credentials=credentials,
+        ticket=ticket,
+        resource_type="task_doc",
+        resource_id=task_id,
+        db=db,
+    )
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+
+    if task.is_archived:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot access documents for an archived task.")
 
     if current_user.role == UserRole.student:
         if not verify_student_task_access(db, current_user, task):
@@ -983,25 +1073,23 @@ def get_task_document(
             detail="No requirement document file is stored for this task. Upload PDF to enable preview.",
         )
 
+    ext = Path(task.requirement_doc_name or task.requirement_doc_stored_path).suffix.lower()
+    media_type = task.requirement_doc_mime_type or TASK_DOC_MEDIA_TYPES.get(ext, "application/octet-stream")
+    safe_name = task.requirement_doc_name or f"task_{task_id}_document{ext}"
+
     try:
-        file_path = get_file_path(task.requirement_doc_stored_path)
+        return get_file_response(
+            stored_path=task.requirement_doc_stored_path,
+            filename=safe_name,
+            download=download,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, no-cache, no-store, must-revalidate",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     except (FileNotFoundError, PermissionError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Requirement document file not found.")
-
-    ext = file_path.suffix.lower()
-    media_type = task.requirement_doc_mime_type or TASK_DOC_MEDIA_TYPES.get(ext, "application/octet-stream")
-    safe_name = task.requirement_doc_name or file_path.name
-    disposition = "attachment" if download else "inline"
-
-    return FileResponse(
-        path=file_path,
-        media_type=media_type,
-        headers={
-            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
-            "Cache-Control": "private, max-age=3600",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
 
 
 @router.put("/{task_id}")

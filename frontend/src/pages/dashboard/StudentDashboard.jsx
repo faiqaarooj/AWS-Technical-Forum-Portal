@@ -121,23 +121,45 @@ export const StudentDashboard = () => {
   const [zoomLevel, setZoomLevel] = useState(100);
   const [pageNumber, setPageNumber] = useState(1);
 
-  const handleOpenDocument = (session, resource) => {
+  const handleOpenDocument = async (session, resource) => {
     const isCurriculum = resource?.source === 'curriculum';
     const sessId = session?.id || resource?.session_id || resource?.sessionId;
-    const fileUrl = isCurriculum
-      ? curriculumAPI.getResourcePreviewUrl(resource.id)
-      : sessionResourcesAPI.getFileUrl(sessId, resource.id, false);
     const filename = resource.filename || resource.file_name || resource.original_name || resource.title || '';
     const ext = filename.split('.').pop()?.toLowerCase();
     setPreviewDoc({
       session: session || (sessId ? { id: sessId } : null),
       resource,
-      url: fileUrl,
+      blobUrl: null,
+      loading: true,
+      error: null,
       ext,
       filename,
     });
     setZoomLevel(100);
     setPageNumber(1);
+
+    if (['pdf', 'txt', 'md', 'png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'].includes(ext)) {
+      try {
+        const res = isCurriculum
+          ? await curriculumAPI.fetchResourceBlob(resource.id, false)
+          : await sessionResourcesAPI.fetchFileBlob(sessId, resource.id, false);
+        const objUrl = URL.createObjectURL(res.data);
+        setPreviewDoc((prev) => (prev ? { ...prev, blobUrl: objUrl, loading: false } : null));
+      } catch (err) {
+        setPreviewDoc((prev) =>
+          prev ? { ...prev, loading: false, error: err.response?.data?.detail || 'Unable to load preview.' } : null
+        );
+      }
+    } else {
+      setPreviewDoc((prev) => (prev ? { ...prev, loading: false } : null));
+    }
+  };
+
+  const handleCloseDocument = () => {
+    if (previewDoc?.blobUrl) {
+      URL.revokeObjectURL(previewDoc.blobUrl);
+    }
+    setPreviewDoc(null);
   };
 
   const handleDownloadDocument = async (session, resource) => {
@@ -1048,9 +1070,9 @@ export const StudentDashboard = () => {
       {/* 4. In-App Document Preview Modal with Zoom, Scroll & Page Controls */}
       {previewDoc && (
         <div className="figma-modal-layer">
-          <div className="figma-modal-scrim" onClick={() => setPreviewDoc(null)} />
+          <div className="figma-modal-scrim" onClick={handleCloseDocument} />
           <div className="figma-modal !max-w-4xl !w-[94vw]">
-            <button className="figma-modal-close" onClick={() => setPreviewDoc(null)}>
+            <button className="figma-modal-close" onClick={handleCloseDocument}>
               <X className="w-4 h-4" />
             </button>
 
@@ -1110,20 +1132,21 @@ export const StudentDashboard = () => {
                   </div>
                 )}
 
-                <a
-                  href={previewDoc.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] text-xs font-semibold hover:bg-white/10 flex items-center gap-1 text-[var(--text-primary)] transition-colors"
-                >
-                  <span>New Tab</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                {previewDoc.blobUrl && (
+                  <button
+                    type="button"
+                    onClick={() => window.open(previewDoc.blobUrl, '_blank')}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] text-xs font-semibold hover:bg-white/10 flex items-center gap-1 text-[var(--text-primary)] transition-colors cursor-pointer"
+                  >
+                    <span>New Tab</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
 
                 <button
                   type="button"
                   onClick={() => handleDownloadDocument(previewDoc.session, previewDoc.resource)}
-                  className="px-3 py-1.5 rounded-lg bg-[#f4c453] hover:bg-[#e5b746] text-black text-xs font-bold flex items-center gap-1 shadow-sm transition-colors"
+                  className="px-3 py-1.5 rounded-lg bg-[#f4c453] hover:bg-[#e5b746] text-black text-xs font-bold flex items-center gap-1 shadow-sm transition-colors cursor-pointer"
                 >
                   <Download className="w-3 h-3" />
                   <span>Download</span>
@@ -1133,16 +1156,32 @@ export const StudentDashboard = () => {
 
             {/* Viewer Body */}
             <div className="rounded-xl overflow-hidden bg-black/50 border border-[var(--border-color)] min-h-[500px] flex items-center justify-center">
-              {['pdf', 'txt', 'md'].includes(previewDoc.ext) ? (
+              {previewDoc.loading ? (
+                <div className="text-center py-12 space-y-3">
+                  <div className="w-8 h-8 mx-auto border-2 border-[#f4c453] border-t-transparent rounded-full animate-spin" />
+                  <p className="text-xs font-semibold text-[var(--text-muted)]">Loading secure preview...</p>
+                </div>
+              ) : previewDoc.error ? (
+                <div className="text-center p-8 max-w-md space-y-3">
+                  <p className="text-xs text-rose-400 font-semibold">{previewDoc.error}</p>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadDocument(previewDoc.session, previewDoc.resource)}
+                    className="px-4 py-2 rounded-xl bg-[#f4c453] hover:bg-[#e5b746] text-black text-xs font-bold"
+                  >
+                    Download File
+                  </button>
+                </div>
+              ) : ['pdf', 'txt', 'md'].includes(previewDoc.ext) && previewDoc.blobUrl ? (
                 <iframe
-                  src={previewDoc.ext === 'pdf' ? `${previewDoc.url}#page=${pageNumber}&zoom=${zoomLevel}` : previewDoc.url}
+                  src={previewDoc.ext === 'pdf' ? `${previewDoc.blobUrl}#page=${pageNumber}&zoom=${zoomLevel}` : previewDoc.blobUrl}
                   className="w-full h-[65vh] rounded-xl border-0 bg-white"
                   title={previewDoc.resource?.title || previewDoc.filename}
                 />
-              ) : ['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'].includes(previewDoc.ext) ? (
+              ) : ['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'].includes(previewDoc.ext) && previewDoc.blobUrl ? (
                 <div className="overflow-auto max-h-[68vh] w-full p-4 text-center">
                   <img
-                    src={previewDoc.url}
+                    src={previewDoc.blobUrl}
                     alt={previewDoc.resource?.title}
                     style={{ transform: `scale(${zoomLevel / 100})`, transformOrigin: 'top center' }}
                     className="max-h-[60vh] mx-auto object-contain transition-transform"
@@ -1163,20 +1202,11 @@ export const StudentDashboard = () => {
                     <button
                       type="button"
                       onClick={() => handleDownloadDocument(previewDoc.session, previewDoc.resource)}
-                      className="px-4 py-2 rounded-xl bg-[#f4c453] hover:bg-[#e5b746] text-black text-xs font-bold flex items-center gap-1.5"
+                      className="px-4 py-2 rounded-xl bg-[#f4c453] hover:bg-[#e5b746] text-black text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Download className="w-4 h-4" />
                       <span>Download File</span>
                     </button>
-                    <a
-                      href={previewDoc.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 rounded-xl border border-[var(--border-color)] text-xs font-bold hover:bg-white/10 text-[var(--text-primary)] flex items-center gap-1.5"
-                    >
-                      <span>Open in Browser</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
                   </div>
                 </div>
               )}
@@ -1185,10 +1215,10 @@ export const StudentDashboard = () => {
             <div className="flex justify-end pt-3 mt-3 border-t border-[var(--border-color)]">
               <button
                 type="button"
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-color)]"
-                onClick={() => setPreviewDoc(null)}
+                onClick={handleCloseDocument}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[var(--surface-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-color)] cursor-pointer"
               >
-                Close Preview
+                Close
               </button>
             </div>
           </div>

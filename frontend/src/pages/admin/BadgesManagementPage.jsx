@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { badgesAPI, studentsAPI, resolveBadgeArtworkUrl } from '../../services/api';
+import { SecureBadgeArtwork } from '../../components/common/SecureBadgeArtwork';
 import { useAuth } from '../../context/AuthContext';
 import { useDomain } from '../../context/DomainContext';
 import TopBar from '../../components/layout/TopBar';
@@ -87,12 +88,6 @@ const validateImageFile = (file) => {
  * without distortion or icon replacement.
  */
 const BadgeArtworkFrame = ({ src, alt, size = 'md', className = '' }) => {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
   const sizeMap = {
     xs: 'h-10 w-10 rounded-lg p-1',
     sm: 'h-14 w-14 rounded-xl p-1.5',
@@ -101,29 +96,25 @@ const BadgeArtworkFrame = ({ src, alt, size = 'md', className = '' }) => {
     xl: 'h-56 w-56 rounded-3xl p-4',
   };
 
-  const resolved = resolveBadgeArtworkUrl(src);
-
   return (
     <div
       className={`flex items-center justify-center overflow-hidden border border-[#E5EBE7] bg-[#F7FAF8] shrink-0 ${
         sizeMap[size] || sizeMap.md
       } ${className}`}
     >
-      {resolved && !failed ? (
-        <img
-          src={resolved}
-          alt={alt || 'Badge artwork'}
-          onError={() => setFailed(true)}
-          className="h-full w-full object-contain"
-        />
-      ) : (
-        <div className="flex flex-col items-center justify-center text-center text-[#94A39B] px-1">
-          <ImageIcon className={size === 'xs' || size === 'sm' ? 'h-4 w-4' : 'h-7 w-7 mb-1'} />
-          {size !== 'xs' && size !== 'sm' && (
-            <span className="text-[10px] font-medium leading-tight">No artwork</span>
-          )}
-        </div>
-      )}
+      <SecureBadgeArtwork
+        src={src}
+        alt={alt || 'Badge artwork'}
+        imgClassName="h-full w-full object-contain"
+        fallback={
+          <div className="flex flex-col items-center justify-center text-center text-[#94A39B] px-1">
+            <ImageIcon className={size === 'xs' || size === 'sm' ? 'h-4 w-4' : 'h-7 w-7 mb-1'} />
+            {size !== 'xs' && size !== 'sm' && (
+              <span className="text-[10px] font-medium leading-tight">No artwork</span>
+            )}
+          </div>
+        }
+      />
     </div>
   );
 };

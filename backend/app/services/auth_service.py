@@ -37,6 +37,50 @@ def decode_access_token(token: str) -> Optional[dict]:
         return None
 
 
+def verify_supabase_token(access_token: str) -> Optional[dict]:
+    """Verify a Supabase Auth access token.
+    1. Inspects token claims without verification to quickly detect Supabase token signature.
+    2. Validates against Supabase Auth API GET /auth/v1/user.
+    Returns dict with 'sub' (auth_uid), 'email', 'user_metadata', 'app_metadata' or None.
+    """
+    if not access_token or not getattr(settings, "SUPABASE_AUTH_ENABLED", True):
+        return None
+
+    # Quick heuristic check: only attempt Supabase verification if token looks like Supabase JWT
+    try:
+        unverified = jwt.decode(access_token, options={"verify_signature": False})
+        iss = unverified.get("iss", "")
+        aud = unverified.get("aud", "")
+        if "supabase" not in iss and aud != "authenticated":
+            return None
+    except Exception:
+        return None
+
+    supabase_url = (getattr(settings, "SUPABASE_URL", "") or "https://wbrmfnaxvkeeurgxwqay.supabase.co").rstrip("/")
+    api_key = getattr(settings, "SUPABASE_ANON_KEY", "") or getattr(settings, "SUPABASE_KEY", "")
+
+    try:
+        import httpx
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "apikey": api_key,
+        }
+        with httpx.Client(timeout=4.0) as client:
+            resp = client.get(f"{supabase_url}/auth/v1/user", headers=headers)
+            if resp.status_code == 200:
+                user_info = resp.json()
+                return {
+                    "sub": user_info.get("id"),
+                    "email": user_info.get("email"),
+                    "user_metadata": user_info.get("user_metadata", {}),
+                    "app_metadata": user_info.get("app_metadata", {}),
+                }
+    except Exception:
+        pass
+
+    return None
+
+
 def verify_firebase_token(id_token: str) -> Optional[dict]:
     """Verify a Firebase ID token. Returns decoded token or None."""
     if not settings.firebase_enabled:

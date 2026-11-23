@@ -37,3 +37,8 @@ backend/*.db*
 *.log
 uploads/
 backend/uploads/
+
+# Local Agent & Tooling Caches
+.agents/
+.claude/
+skills-lock.json

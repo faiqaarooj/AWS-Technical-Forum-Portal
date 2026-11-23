@@ -1,5 +1,14 @@
 """Main FastAPI application entry point."""
 
+import sys
+import os
+from pathlib import Path
+
+# Ensure backend directory is in sys.path regardless of execution working directory
+_backend_dir = str(Path(__file__).resolve().parent.parent)
+if _backend_dir not in sys.path:
+    sys.path.insert(0, _backend_dir)
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,7 +16,6 @@ from fastapi.staticfiles import StaticFiles
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi import _rate_limit_exceeded_handler
-import os
 import json
 import hashlib
 
@@ -35,6 +43,7 @@ from app.routers import (
     settings as settings_router,
     curriculum,
     audit_logs,
+    storage,
 )
 
 
@@ -390,15 +399,21 @@ async def lifespan(app: FastAPI):
         ) from exc
 
     # Startup: ensure tables exist and Firebase is initialized
-    Base.metadata.create_all(bind=engine)
-    _ensure_user_avatar_columns()
-    _ensure_phase1_schema_and_roles()
-    _ensure_phase3_resource_schema()
-    _ensure_badge_management_schema()
-    _ensure_task_document_columns()
-    _ensure_star_award_schema()
+    # Guard runtime DDL execution: skipped in serverless/production where migrations are handled by Alembic
+    if settings.should_run_migrations_on_startup:
+        Base.metadata.create_all(bind=engine)
+        _ensure_user_avatar_columns()
+        _ensure_phase1_schema_and_roles()
+        _ensure_phase3_resource_schema()
+        _ensure_badge_management_schema()
+        _ensure_task_document_columns()
+        _ensure_star_award_schema()
+
     init_firebase()
-    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+
+    # Avoid attempting to create directories on read-only serverless filesystems
+    if not settings.is_serverless and settings.STORAGE_BACKEND == "local":
+        os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     yield
     # Shutdown logic if any
 
@@ -415,14 +430,17 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
 
-# CORS configuration — strictly allow only explicitly configured origins with credentials
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS configuration — strictly allow configured origins; safely support scoped Vercel previews
+cors_kwargs = {
+    "allow_origins": settings.cors_origins_list,
+    "allow_credentials": True,
+    "allow_methods": ["*"],
+    "allow_headers": ["*"],
+}
+if getattr(settings, "ALLOW_VERCEL_PREVIEWS", True) and getattr(settings, "VERCEL_PREVIEW_PATTERN", None):
+    cors_kwargs["allow_origin_regex"] = settings.VERCEL_PREVIEW_PATTERN
+
+app.add_middleware(CORSMiddleware, **cors_kwargs)
 
 # Register routers under /api/v1
 api_v1_prefix = "/api/v1"
@@ -442,6 +460,7 @@ app.include_router(admins.router, prefix=api_v1_prefix)
 app.include_router(settings_router.router, prefix=api_v1_prefix)
 app.include_router(curriculum.router, prefix=api_v1_prefix)
 app.include_router(audit_logs.router, prefix=api_v1_prefix)
+app.include_router(storage.router, prefix=api_v1_prefix)
 
 
 @app.get("/api/health")

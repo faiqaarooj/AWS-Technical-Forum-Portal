@@ -36,10 +36,19 @@ export const ProfileAvatarEditor = ({
   }, [previewUrl]);
 
   const clearSelection = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const oldUrl = previewUrl;
     setSelectedFile(null);
     setPreviewUrl(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (oldUrl) {
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(oldUrl);
+        } catch {
+          // ignore
+        }
+      }, 1000);
+    }
   };
 
   const handleFileChange = (e) => {

@@ -3,11 +3,12 @@
 import os
 import uuid
 import mimetypes
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, desc
 from pydantic import BaseModel, HttpUrl
@@ -41,12 +42,15 @@ from app.middleware.auth import (
     get_authorized_domain_ids,
     require_domain_admin_access,
     get_student_enrolled_domain_ids,
+    resolve_user_from_ticket_or_credentials,
 )
 from app.services.task_progress_service import verify_student_task_access
 from app.services.file_service import (
     save_upload,
     get_file_path,
     delete_file,
+    get_file_response,
+    is_storage_key,
     ALLOWED_RESOURCE_EXTENSIONS,
     validate_external_url,
 )
@@ -57,6 +61,7 @@ router = APIRouter(prefix="/curriculum", tags=["Curriculum & Learning Journey"])
 
 ALLOWED_CURRICULUM_EXTENSIONS = ALLOWED_RESOURCE_EXTENSIONS
 MAX_RESOURCE_FILE_SIZE = settings.MAX_RESOURCE_UPLOAD_BYTES
+_curriculum_res_bearer = HTTPBearer(auto_error=False)
 
 check_admin_domain_access = require_domain_admin_access
 
@@ -1083,11 +1088,16 @@ async def upload_document_resource(
     resource_type: str = Form("document"),
     is_mandatory: bool = Form(False),
     is_published: bool = Form(True),
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
+    file_name: Optional[str] = Form(None),
+    file_size: Optional[int] = Form(None),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Admin uploads a learning document, slide, image, archive, or structured text file."""
+    """Admin uploads a learning document, slide, image, archive, or structured text file.
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
     check_admin_domain_access(admin, domain_id, db)
 
     if not title or not title.strip():
@@ -1095,28 +1105,48 @@ async def upload_document_resource(
 
     _validate_resource_session_association(db, domain_id, session_id)
 
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_CURRICULUM_EXTENSIONS:
+    if not file and not storage_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CURRICULUM_EXTENSIONS))}",
+            detail="Either 'file' or 'storage_key' must be provided.",
         )
 
-    try:
-        file_info = await save_upload(
-            file,
-            subfolder=f"curriculum_domain_{domain_id}",
-            max_bytes=MAX_RESOURCE_FILE_SIZE,
-        )
-    except ValueError as ve:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("curriculum_resource")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Curriculum resource object not found in storage.")
+        resolved_name = file_name or Path(storage_key).name
+        file_info = {
+            "stored_path": storage_key,
+            "original_name": resolved_name,
+            "size_bytes": file_size or 0,
+            "mime_type": "application/octet-stream",
+        }
+    else:
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext not in ALLOWED_CURRICULUM_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CURRICULUM_EXTENSIONS))}",
+            )
+
+        try:
+            file_info = await save_upload(
+                file,
+                subfolder=f"curriculum_domain_{domain_id}",
+                max_bytes=MAX_RESOURCE_FILE_SIZE,
+                category="curriculum_resource",
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
 
     try:
         rtype = ResourceType(resource_type)
     except ValueError:
         rtype = ResourceType.document
 
-    mime = file_info.get("mime_type") or file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream"
+    mime = file_info.get("mime_type") or (file.content_type if file else None) or mimetypes.guess_type(file_info["original_name"])[0] or "application/octet-stream"
 
     res = CurriculumResource(
         domain_id=domain_id,
@@ -1167,10 +1197,18 @@ async def upload_document_resource(
 def download_resource(
     resource_id: int,
     download: bool = Query(False),
+    ticket: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_curriculum_res_bearer),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_flexible),
 ):
     """Secure in-app preview (inline) or download (attachment) of a curriculum resource file."""
+    current_user = resolve_user_from_ticket_or_credentials(
+        credentials=credentials,
+        ticket=ticket,
+        resource_type="curriculum_resource",
+        resource_id=resource_id,
+        db=db,
+    )
     res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
     if not res or not res.file_url:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource file not found.")
@@ -1194,14 +1232,7 @@ def download_resource(
     else:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
-    try:
-        full_path = get_file_path(res.file_url)
-    except PermissionError:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access to this file path is denied.")
-    except FileNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical file not found on disk.")
-
-    filename = res.file_name or os.path.basename(str(full_path))
+    filename = res.file_name or Path(res.file_url).name
     ext = os.path.splitext(filename)[1].lower()
     if ext == ".txt":
         media_type = "text/plain; charset=utf-8"
@@ -1224,17 +1255,21 @@ def download_resource(
     else:
         media_type = res.file_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
-    disposition = "attachment" if download else "inline"
-    return FileResponse(
-        path=str(full_path),
-        media_type=media_type,
-        filename=filename,
-        content_disposition_type=disposition,
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, max-age=3600",
-        },
-    )
+    try:
+        return get_file_response(
+            stored_path=res.file_url,
+            filename=filename,
+            download=download,
+            media_type=media_type,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-cache, no-store, must-revalidate",
+            },
+        )
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access to this file path is denied.")
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical file not found on disk.")
 
 
 @router.put("/resources/{resource_id}")
@@ -1309,11 +1344,16 @@ def update_resource(
 @router.post("/resources/{resource_id}/replace-file")
 async def replace_curriculum_resource_file(
     resource_id: int,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
+    file_name: Optional[str] = Form(None),
+    file_size: Optional[int] = Form(None),
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Replace the physical file of an existing curriculum resource without changing its ID."""
+    """Replace the physical file of an existing curriculum resource without changing its ID.
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
     res = db.query(CurriculumResource).filter(CurriculumResource.id == resource_id).first()
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
@@ -1323,21 +1363,42 @@ async def replace_curriculum_resource_file(
     if not res.file_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot replace file on an external link resource.")
 
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_CURRICULUM_EXTENSIONS:
+    if not file and not storage_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CURRICULUM_EXTENSIONS))}",
+            detail="Either 'file' or 'storage_key' must be provided.",
         )
 
-    try:
-        file_info = await save_upload(
-            file,
-            subfolder=f"curriculum_domain_{res.domain_id}",
-            max_bytes=MAX_RESOURCE_FILE_SIZE,
-        )
-    except ValueError as ve:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("curriculum_resource")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Curriculum resource object not found in storage.")
+        resolved_name = file_name or Path(storage_key).name
+        file_info = {
+            "stored_path": storage_key,
+            "original_name": resolved_name,
+            "size_bytes": file_size or 0,
+            "mime_type": "application/octet-stream",
+        }
+    else:
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext not in ALLOWED_CURRICULUM_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_CURRICULUM_EXTENSIONS))}",
+            )
+
+        try:
+            file_info = await save_upload(
+                file,
+                subfolder=f"curriculum_domain_{res.domain_id}",
+                max_bytes=MAX_RESOURCE_FILE_SIZE,
+                category="curriculum_resource",
+                resource_id=str(resource_id),
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
 
     old_path = res.file_url
     old_name = res.file_name
@@ -1351,7 +1412,7 @@ async def replace_curriculum_resource_file(
         else:
             delete_file(old_path)
 
-    mime = file_info.get("mime_type") or file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream"
+    mime = file_info.get("mime_type") or (file.content_type if file else None) or mimetypes.guess_type(file_info["original_name"])[0] or "application/octet-stream"
     res.file_url = file_info["stored_path"]
     res.file_name = file_info["original_name"]
     res.file_type = mime[:150]

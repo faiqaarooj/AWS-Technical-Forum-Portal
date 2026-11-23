@@ -1,8 +1,10 @@
 """Submissions and Reviews router — submit work, review, revision history."""
 
+from fastapi import Path
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -22,12 +24,20 @@ from app.middleware.auth import (
     get_current_user_flexible,
     get_authorized_domain_ids,
     require_domain_admin_access,
+    resolve_user_from_ticket_or_credentials,
 )
 from app.services.audit_service import log_audit
-from app.services.file_service import save_upload, get_file_path
+from app.services.file_service import (
+    save_upload,
+    get_file_path,
+    delete_file,
+    get_file_response,
+    is_storage_key,
+)
 from app.services.email_service import email_service
 
 router = APIRouter(prefix="/submissions", tags=["Submissions & Reviews"])
+_submission_file_bearer = HTTPBearer(auto_error=False)
 
 
 class ReviewCreateRequest(BaseModel):
@@ -45,10 +55,15 @@ async def submit_work(
     link: Optional[str] = Form(None),
     note: Optional[str] = Form(None),
     files: List[UploadFile] = File(default=[]),
+    storage_key: Optional[str] = Form(None),
+    storage_file_name: Optional[str] = Form(None),
+    storage_file_size: Optional[int] = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active),
 ):
-    """Student submits work for a task (supports text, link, file upload, or combination)."""
+    """Student submits work for a task (supports text, link, file upload, or combination).
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
@@ -61,7 +76,7 @@ async def submit_work(
         )
 
     # Validate at least one deliverable was provided (never allow empty submissions)
-    has_files = any(bool(f and f.filename) for f in (files or []))
+    has_files = any(bool(f and f.filename) for f in (files or [])) or bool(storage_key)
     if not (text_content and text_content.strip()) and not (link and link.strip()) and not (note and note.strip()) and not has_files:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -95,10 +110,25 @@ async def submit_work(
     db.add(submission)
     db.flush()
 
+    # Save storage key file if direct signed upload was used
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("submission_file")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission file object not found in storage.")
+        sub_file = SubmissionFile(
+            submission_id=submission.id,
+            stored_path=storage_key,
+            original_name=storage_file_name or Path(storage_key).name,
+            mime_type="application/octet-stream",
+            size_bytes=storage_file_size or 0,
+        )
+        db.add(sub_file)
+
     # Save uploaded files if any
     for file in files:
         if file.filename:
-            file_info = await save_upload(file, subfolder=f"task_{task_id}")
+            file_info = await save_upload(file, subfolder=f"task_{task_id}", category="submission_file", resource_id=str(task_id))
             sub_file = SubmissionFile(
                 submission_id=submission.id,
                 stored_path=file_info["stored_path"],
@@ -521,10 +551,18 @@ def review_submission(
 @router.get("/files/{file_id}/download")
 def download_submission_file(
     file_id: int,
+    ticket: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_submission_file_bearer),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_flexible),
 ):
-    """Download an uploaded submission file (supports Bearer header or ?token= query param)."""
+    """Download an uploaded submission file (supports Bearer header or single-use download ticket)."""
+    current_user = resolve_user_from_ticket_or_credentials(
+        credentials=credentials,
+        ticket=ticket,
+        resource_type="submission_file",
+        resource_id=file_id,
+        db=db,
+    )
     sub_file = db.query(SubmissionFile).filter(SubmissionFile.id == file_id).first()
     if not sub_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File record not found")
@@ -536,11 +574,15 @@ def download_submission_file(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     try:
-        path = get_file_path(sub_file.stored_path)
-        return FileResponse(
-            path=str(path),
+        return get_file_response(
+            stored_path=sub_file.stored_path,
             filename=sub_file.original_name,
+            download=True,
             media_type=sub_file.mime_type or "application/octet-stream",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-cache, no-store, must-revalidate",
+            },
         )
     except PermissionError:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access to this file path is denied")

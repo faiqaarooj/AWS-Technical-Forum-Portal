@@ -9,15 +9,19 @@ Tests:
 
 import sys
 import os
+import shutil
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any
 
 # Ensure backend directory is in path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 from starlette.testclient import TestClient
 from app.main import app
-from app.database import SessionLocal
-from app.models.user import User, UserRole
+from app.database import get_db
+from app.models.user import User, UserRole, AccountStatus
 from app.models.task import Task, TaskStatus, AssignmentType
 from app.models.task_progress import StudentTaskProgress, StudentChecklistProgress, StudentProgressStatus
 from app.models.domain import Domain
@@ -36,9 +40,26 @@ def get_auth_headers(user: User) -> Dict[str, str]:
 
 
 def run_tests():
-    db = SessionLocal()
+    real_db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aws_community_hub.db")
+    disposable_db_path = f"/tmp/disposable_phase1_{os.getpid()}.db"
+    shutil.copy2(real_db_path, disposable_db_path)
+
+    test_engine = create_engine(f"sqlite:///{disposable_db_path}", connect_args={"check_same_thread": False})
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+    def override_get_db():
+        db_session = TestingSessionLocal()
+        try:
+            yield db_session
+        finally:
+            db_session.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    db = TestingSessionLocal()
+
     print("=" * 80)
     print("STARTING PHASE 1 BACKEND SECURITY & DATA INTEGRITY VERIFICATION SUITE")
+    print(f"Isolated Disposable DB: {disposable_db_path}")
     print("=" * 80)
 
     try:
@@ -50,7 +71,21 @@ def run_tests():
         
         # Another student
         student2 = db.query(User).filter(User.role == UserRole.student, User.id != student1.id).first()
-        admin_user = db.query(User).filter(User.role == UserRole.admin).first()
+        admin_user = db.query(User).filter(
+            User.role.in_([UserRole.main_admin, UserRole.domain_admin]),
+            User.account_status == AccountStatus.active
+        ).first()
+        if not admin_user:
+            admin_user = User(
+                email="phase1.admin@awssbgl.lgu.edu.pk",
+                hashed_password="test_hashed_password",
+                full_name="Phase 1 Test Domain Admin",
+                role=UserRole.domain_admin,
+                account_status=AccountStatus.active,
+            )
+            db.add(admin_user)
+            db.commit()
+            db.refresh(admin_user)
 
         assert super_admin, "Super Admin user not found in DB"
         assert student1, "Student 1 user not found in DB"
@@ -89,6 +124,26 @@ def run_tests():
         task.status = TaskStatus.not_started
         task.assignment_type = AssignmentType.all
         task.is_published = True
+        task.is_archived = False
+        task.deadline = datetime.now(timezone.utc) + timedelta(days=7)
+
+        # Ensure admin_user has domain_admin membership in domain1
+        adm_m = db.query(DomainMembership).filter(
+            DomainMembership.user_id == admin_user.id,
+            DomainMembership.domain_id == domain1.id,
+        ).first()
+        if not adm_m:
+            adm_m = DomainMembership(
+                user_id=admin_user.id,
+                domain_id=domain1.id,
+                status=MembershipStatus.active,
+                role=DomainRole.domain_admin,
+            )
+            db.add(adm_m)
+        else:
+            adm_m.status = MembershipStatus.active
+            adm_m.role = DomainRole.domain_admin
+        db.commit()
         db.commit()
 
         # ======================================================================
@@ -217,7 +272,7 @@ def run_tests():
             f"{API_PREFIX}/admins",
             json={
                 "email": test_admin_email,
-                "role": "admin",
+                "role": "domain_admin",
                 "domain_ids": [99999],
             },
             headers=get_auth_headers(super_admin),
@@ -230,7 +285,7 @@ def run_tests():
             f"{API_PREFIX}/admins",
             json={
                 "email": test_admin_email,
-                "role": "admin",
+                "role": "domain_admin",
                 "domain_ids": [domain1.id],
             },
             headers=get_auth_headers(super_admin),
@@ -362,6 +417,14 @@ def run_tests():
 
     finally:
         db.close()
+        app.dependency_overrides.clear()
+        for suffix in ("", "-wal", "-shm"):
+            p = f"{disposable_db_path}{suffix}"
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
 
 if __name__ == "__main__":
     run_tests()

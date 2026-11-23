@@ -321,16 +321,16 @@ export const SubmissionsListPage = () => {
                     {sub.files?.length > 0 && (
                       <div className="flex flex-wrap gap-2 pt-1">
                         {sub.files.map((f) => (
-                          <a
+                          <button
                             key={f.id}
-                            href={submissionsAPI.getDownloadUrl(f.id)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7FAF8] hover:bg-[#E2F2E8] border border-[#E5EBE7] text-xs text-[#172B24] transition-colors"
+                            type="button"
+                            onClick={() => submissionsAPI.downloadSubmissionFile(f.id, f.original_name)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7FAF8] hover:bg-[#E2F2E8] border border-[#E5EBE7] text-xs text-[#172B24] transition-colors cursor-pointer"
+                            title="Download submission file"
                           >
                             <Download className="w-3.5 h-3.5 text-[#2F8052]" />
                             <span>{f.original_name}</span>
-                          </a>
+                          </button>
                         ))}
                       </div>
                     )}

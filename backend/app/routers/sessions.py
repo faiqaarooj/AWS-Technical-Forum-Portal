@@ -3,11 +3,12 @@
 import os
 import uuid
 import mimetypes
+from pathlib import Path
 from typing import Optional, List, Dict, Any, Union
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from pydantic import BaseModel, HttpUrl
@@ -22,12 +23,15 @@ from app.middleware.auth import (
     get_current_user_flexible,
     get_authorized_domain_ids,
     require_domain_admin_access,
+    resolve_user_from_ticket_or_credentials,
 )
 from app.services.audit_service import log_audit
 from app.services.file_service import (
     save_upload,
     get_file_path,
     delete_file,
+    get_file_response,
+    is_storage_key,
     ALLOWED_RESOURCE_EXTENSIONS,
     validate_external_url,
 )
@@ -765,7 +769,10 @@ def delete_session(
 @router.post("/{session_id}/resources/upload")
 async def upload_session_resource(
     session_id: int,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
+    file_name: Optional[str] = Form(None),
+    file_size: Optional[int] = Form(None),
     title: str = Form(...),
     description: Optional[str] = Form(None),
     is_mandatory: bool = Form(False),
@@ -773,29 +780,57 @@ async def upload_session_resource(
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Upload a learning document (PDF, DOCX, PPTX, etc.) for a session."""
+    """Upload a learning document (PDF, DOCX, PPTX, etc.) for a session.
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
     check_admin_domain_access(admin_user, session_obj.domain_id, db)
 
-    # Validate file extension
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_DOCUMENT_EXTENSIONS:
+    if not file and not storage_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{ext}'. Allowed: PDF, DOCX, PPTX, XLSX, TXT, MD, ZIP, PNG, JPG.",
+            detail="Either 'file' or 'storage_key' must be provided.",
         )
 
-    # Save file to disk with strict validation (including 50 MB limit)
-    try:
-        file_info = await save_upload(file, subfolder=f"session_{session_id}", max_bytes=MAX_FILE_SIZE)
-    except ValueError as ve:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(ve),
-        )
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("session_resource")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session resource object not found in storage.")
+        resolved_name = file_name or Path(storage_key).name
+        ext = Path(resolved_name).suffix.lower()
+        file_info = {
+            "stored_path": storage_key,
+            "original_name": resolved_name,
+            "size_bytes": file_size or 0,
+            "mime_type": mimetypes.guess_type(resolved_name)[0] or "application/octet-stream",
+        }
+    else:
+        # Validate file extension
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext not in ALLOWED_DOCUMENT_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported format '{ext}'. Allowed: PDF, DOCX, PPTX, XLSX, TXT, MD, ZIP, PNG, JPG.",
+            )
+
+        # Save file to disk or Supabase with strict validation (including 50 MB limit)
+        try:
+            file_info = await save_upload(
+                file,
+                subfolder=f"session_{session_id}",
+                max_bytes=MAX_FILE_SIZE,
+                category="session_resource",
+                resource_id=str(session_id),
+            )
+        except ValueError as ve:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(ve),
+            )
 
     res_id = f"res_{uuid.uuid4().hex[:12]}"
     pub_status = "published" if status_field.lower() == "published" else "draft"
@@ -810,7 +845,7 @@ async def upload_session_resource(
         "original_name": file_info["original_name"],
         "file_extension": ext,
         "file_size": file_info["size_bytes"],
-        "mime_type": file_info["mime_type"] or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream",
+        "mime_type": file_info["mime_type"] or (mimetypes.guess_type(file.filename or "")[0] if file else None) or "application/octet-stream",
         "stored_path": file_info["stored_path"],
         "session_id": session_obj.id,
         "session_title": session_obj.title,
@@ -1015,24 +1050,26 @@ def update_session_resource(
 async def replace_session_resource_file(
     session_id: int,
     resource_id: str,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
+    file_name: Optional[str] = Form(None),
+    file_size: Optional[int] = Form(None),
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
     """Replace the underlying file of an existing document resource without changing its ID.
-    Preserves prior file on disk if referenced by active tasks or other resources."""
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
     check_admin_domain_access(admin_user, session_obj.domain_id, db)
 
-    # Validate file extension
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_DOCUMENT_EXTENSIONS:
+    if not file and not storage_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_DOCUMENT_EXTENSIONS))}",
+            detail="Either 'file' or 'storage_key' must be provided.",
         )
 
     current_res = list(session_obj.resources or [])
@@ -1051,14 +1088,42 @@ async def replace_session_resource_file(
     if target_idx is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found in this session")
 
-    # Save new file with strict 50 MB limit and content validation
-    try:
-        file_info = await save_upload(file, subfolder=f"session_{session_id}", max_bytes=MAX_FILE_SIZE)
-    except ValueError as ve:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(ve),
-        )
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("session_resource")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session resource object not found in storage.")
+        resolved_name = file_name or Path(storage_key).name
+        ext = Path(resolved_name).suffix.lower()
+        file_info = {
+            "stored_path": storage_key,
+            "original_name": resolved_name,
+            "size_bytes": file_size or 0,
+            "mime_type": mimetypes.guess_type(resolved_name)[0] or "application/octet-stream",
+        }
+    else:
+        # Validate file extension
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext not in ALLOWED_DOCUMENT_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported format '{ext}'. Allowed formats: {', '.join(sorted(ALLOWED_DOCUMENT_EXTENSIONS))}",
+            )
+
+        # Save new file with strict 50 MB limit and content validation
+        try:
+            file_info = await save_upload(
+                file,
+                subfolder=f"session_{session_id}",
+                max_bytes=MAX_FILE_SIZE,
+                category="session_resource",
+                resource_id=str(session_id),
+            )
+        except ValueError as ve:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(ve),
+            )
 
     task_refs = _get_session_resource_task_refs(db, resource_id)
 
@@ -1090,7 +1155,7 @@ async def replace_session_resource_file(
     updated["original_name"] = file_info["original_name"]
     updated["file_extension"] = ext
     updated["file_size"] = file_info["size_bytes"]
-    updated["mime_type"] = file_info["mime_type"] or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream"
+    updated["mime_type"] = file_info["mime_type"] or (mimetypes.guess_type(file.filename or "")[0] if file else None) or "application/octet-stream"
     updated["stored_path"] = file_info["stored_path"]
     updated["updated_at"] = datetime.now(timezone.utc).isoformat()
 
@@ -1193,15 +1258,29 @@ def delete_session_resource(
     return {"message": "Resource deleted successfully"}
 
 
+_session_res_bearer = HTTPBearer(auto_error=False)
+
+
 @router.get("/{session_id}/resources/{resource_id}/file")
 async def get_session_resource_file(
     session_id: int,
     resource_id: str,
     download: bool = Query(False),
+    ticket: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_flexible),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_session_res_bearer),
 ):
-    """Secure document download and in-app preview endpoint with domain and role-based access control."""
+    """Secure document download and in-app preview endpoint with domain and role-based access control.
+    Accepts Authorization Bearer header or ephemeral single-use download ticket.
+    Revalidates user account status, session publication/archival, and domain scope.
+    """
+    current_user = resolve_user_from_ticket_or_credentials(
+        credentials=credentials,
+        ticket=ticket,
+        resource_type="session_resource",
+        resource_id=f"{session_id}:{resource_id}",
+        db=db,
+    )
     session_obj = db.query(LearningSession).filter(LearningSession.id == session_id).first()
     if not session_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
@@ -1254,44 +1333,44 @@ async def get_session_resource_file(
     else:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    try:
-        path = get_file_path(target_resource["stored_path"])
-        filename = target_resource.get("filename") or target_resource.get("original_name") or "document"
-        
-        # Determine exact media type with proper charset for browser rendering
-        ext = os.path.splitext(filename)[1].lower()
-        if ext == ".txt":
-            media_type = "text/plain; charset=utf-8"
-        elif ext == ".md":
-            media_type = "text/markdown; charset=utf-8"
-        elif ext == ".csv":
-            media_type = "text/csv; charset=utf-8"
-        elif ext == ".json":
-            media_type = "application/json; charset=utf-8"
-        elif ext in (".yaml", ".yml"):
-            media_type = "text/plain; charset=utf-8"
-        elif ext == ".pdf":
-            media_type = "application/pdf"
-        elif ext == ".docx":
-            media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        elif ext == ".pptx":
-            media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        elif ext == ".xlsx":
-            media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        else:
-            media_type = target_resource.get("mime_type") or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    filename = target_resource.get("filename") or target_resource.get("original_name") or "document"
+    ext = os.path.splitext(filename)[1].lower()
+    if ext == ".txt":
+        media_type = "text/plain; charset=utf-8"
+    elif ext == ".md":
+        media_type = "text/markdown; charset=utf-8"
+    elif ext == ".csv":
+        media_type = "text/csv; charset=utf-8"
+    elif ext == ".json":
+        media_type = "application/json; charset=utf-8"
+    elif ext in (".yaml", ".yml"):
+        media_type = "text/plain; charset=utf-8"
+    elif ext == ".pdf":
+        media_type = "application/pdf"
+    elif ext == ".docx":
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif ext == ".pptx":
+        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    elif ext == ".xlsx":
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        media_type = target_resource.get("mime_type") or mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
-        disposition = "attachment" if download else "inline"
-        return FileResponse(
-            path=str(path),
+    try:
+        return get_file_response(
+            stored_path=target_resource["stored_path"],
             filename=filename,
+            download=download,
             media_type=media_type,
-            content_disposition_type=disposition,
             headers={
                 "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "private, max-age=3600",
+                "Cache-Control": "private, no-cache, no-store, must-revalidate",
             },
         )
+    except PermissionError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access to this file path is denied.")
+    except FileNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical file not found on disk.")
     except PermissionError as pe:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

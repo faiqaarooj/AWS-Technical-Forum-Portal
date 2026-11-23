@@ -48,8 +48,32 @@ def get_client_ip(request: Request) -> str:
     return peer_ip
 
 
+def _resolve_storage_uri() -> str:
+    """Resolve storage URI for rate limiting.
+    Fails closed in production environments if distributed Redis storage is not configured,
+    preventing silent fallback to in-memory rate limiting.
+    """
+    storage_url = (settings.RATE_LIMIT_STORAGE_URL or "").strip()
+    if settings.is_production:
+        if not storage_url:
+            raise RuntimeError(
+                "FATAL RATE LIMIT CONFIGURATION: Production environments require a distributed "
+                "Redis storage instance (e.g. 'redis://host:port' or Upstash TLS 'rediss://default:token@endpoint:port'). "
+                "Silent in-memory rate limiting is prohibited."
+            )
+        if not (storage_url.startswith("redis://") or storage_url.startswith("rediss://")):
+            raise RuntimeError(
+                f"FATAL RATE LIMIT CONFIGURATION: Unsupported storage scheme '{storage_url[:10]}...'. "
+                "Must use standard Redis TCP ('redis://') or TLS ('rediss://') URI."
+            )
+        return storage_url
+
+    # In non-production environments (development/testing/local serverless preview):
+    return storage_url if storage_url else "memory://"
+
+
 limiter = Limiter(
     key_func=get_client_ip,
-    storage_uri=settings.RATE_LIMIT_STORAGE_URL if settings.RATE_LIMIT_STORAGE_URL else "memory://",
+    storage_uri=_resolve_storage_uri(),
     default_limits=[],
 )

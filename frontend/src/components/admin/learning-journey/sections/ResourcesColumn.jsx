@@ -1,5 +1,6 @@
 import React from 'react';
 import { BookOpen, Eye, Download, ExternalLink, Trash2 } from 'lucide-react';
+import { curriculumAPI } from '../../../../services/api';
 
 /**
  * ResourcesColumn - Independent module for managing documents and links
@@ -73,16 +74,15 @@ export const ResourcesColumn = ({
                   >
                     <Eye className="w-3.5 h-3.5" />
                   </button>
-                  {res.has_file && getResourceDownloadUrl && (
-                    <a
-                      href={getResourceDownloadUrl(res.id)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="p-1 text-[#2F8052] hover:bg-[#E2F2E8] rounded transition-colors"
+                  {res.has_file && (
+                    <button
+                      type="button"
+                      onClick={() => curriculumAPI.downloadResourceFile(res.id, res.file_name || res.title)}
+                      className="p-1 text-[#2F8052] hover:bg-[#E2F2E8] rounded transition-colors cursor-pointer"
                       title="Download File"
                     >
                       <Download className="w-3.5 h-3.5" />
-                    </a>
+                    </button>
                   )}
                   {res.external_url && (
                     <a

@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
+import { fetchAuthenticatedBlob, getCachedBlobUrl } from '../../services/api';
 
 const SIZE_CLASSES = {
   xs: 'w-6 h-6 text-[10px]',
@@ -15,7 +16,7 @@ const SHAPE_CLASSES = {
   squircle: 'rounded-3xl',
 };
 
-export const getUserInitials = (name) => {
+const getUserInitials = (name) => {
   const cleaned = (name || '').trim();
   if (!cleaned) return 'U';
   const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
@@ -23,23 +24,6 @@ export const getUserInitials = (name) => {
     return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   }
   return cleaned.slice(0, 2).toUpperCase();
-};
-
-export const resolveAvatarSrc = (avatarUrl) => {
-  if (!avatarUrl || typeof avatarUrl !== 'string') return null;
-  if (avatarUrl.startsWith('blob:') || avatarUrl.startsWith('data:')) {
-    return avatarUrl;
-  }
-  if (avatarUrl.startsWith('/api/')) {
-    const token =
-      typeof window !== 'undefined'
-        ? localStorage.getItem('hub_token') || localStorage.getItem('token') || ''
-        : '';
-    if (!token || avatarUrl.includes('token=')) return avatarUrl;
-    const sep = avatarUrl.includes('?') ? '&' : '?';
-    return `${avatarUrl}${sep}token=${encodeURIComponent(token)}`;
-  }
-  return avatarUrl;
 };
 
 export const UserAvatar = ({
@@ -52,12 +36,56 @@ export const UserAvatar = ({
   className = '',
 }) => {
   const rawSrc = avatarUrl || src || null;
-  const resolvedSrc = useMemo(() => resolveAvatarSrc(rawSrc), [rawSrc]);
+  const isDirectUrl = Boolean(
+    rawSrc &&
+      typeof rawSrc === 'string' &&
+      (rawSrc.startsWith('blob:') ||
+        rawSrc.startsWith('data:') ||
+        (!rawSrc.startsWith('/api/') && !rawSrc.startsWith('api/')))
+  );
+
+  const [blobSrc, setBlobSrc] = useState(() => {
+    if (!rawSrc || typeof rawSrc !== 'string') return null;
+    if (isDirectUrl) return rawSrc;
+    return getCachedBlobUrl(rawSrc);
+  });
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
     setImgError(false);
-  }, [resolvedSrc]);
+    if (!rawSrc || typeof rawSrc !== 'string') {
+      setBlobSrc(null);
+      return;
+    }
+    if (isDirectUrl) {
+      setBlobSrc(rawSrc);
+      return;
+    }
+
+    const cached = getCachedBlobUrl(rawSrc);
+    if (cached) {
+      setBlobSrc(cached);
+      return;
+    }
+
+    setBlobSrc(null);
+    let cancelled = false;
+    fetchAuthenticatedBlob(rawSrc).then((loaded) => {
+      if (!cancelled) {
+        if (loaded) {
+          setImgError(false);
+          setBlobSrc(loaded);
+        } else {
+          setBlobSrc(null);
+          setImgError(true);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rawSrc, isDirectUrl]);
 
   const sizeClass = SIZE_CLASSES[size] || SIZE_CLASSES.md;
   const shapeClass = SHAPE_CLASSES[shape] || SHAPE_CLASSES.circle;
@@ -70,13 +98,13 @@ export const UserAvatar = ({
 
   const initials = getUserInitials(name);
 
-  if (resolvedSrc && !imgError) {
+  if (blobSrc && !imgError) {
     return (
       <div
         className={`relative overflow-hidden shrink-0 select-none border border-[var(--border-color)] bg-[var(--surface-subtle)] ${sizeClass} ${shapeClass} ${className}`}
       >
         <img
-          src={resolvedSrc}
+          src={blobSrc}
           alt={name || 'User avatar'}
           onError={() => setImgError(true)}
           className="w-full h-full object-cover block"

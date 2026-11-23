@@ -128,16 +128,54 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
     : (resource?.filename || resource?.original_name || resource?.title || 'document');
 
   const ext = filename.includes('.') ? filename.split('.').pop().toLowerCase() : '';
-  const previewUrl = isDirect
-    ? tasksAPI.getDocumentUrl(task.id, false)
-    : (isExternalLink ? resource.url : sessionResourcesAPI.getFileUrl(sessionId, resource.id, false));
+  const isOfficeDoc = ['docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls'].includes(ext);
+
+  const [blobUrl, setBlobUrl] = useState(null);
+  const [loadingDoc, setLoadingDoc] = useState(false);
+  const [docError, setDocError] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    if (isExternalLink || isOfficeDoc) {
+      setBlobUrl(null);
+      return () => {};
+    }
+
+    setLoadingDoc(true);
+    setDocError(null);
+
+    const loadBlob = async () => {
+      try {
+        const res = isDirect
+          ? await tasksAPI.fetchDocumentBlob(task.id, false)
+          : await sessionResourcesAPI.fetchFileBlob(sessionId, resource.id, false);
+        if (!active) return;
+        const objUrl = URL.createObjectURL(res.data);
+        setBlobUrl(objUrl);
+      } catch (err) {
+        if (!active) return;
+        setDocError(err.response?.data?.detail || 'Failed to load document preview.');
+      } finally {
+        if (active) setLoadingDoc(false);
+      }
+    };
+
+    loadBlob();
+
+    return () => {
+      active = false;
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+      }
+    };
+  }, [task.id, isDirect, sessionId, resource?.id, isExternalLink, isOfficeDoc]);
+
+  const previewUrl = isExternalLink ? resource.url : blobUrl;
 
   const allowDownload = isDirect || (!isExternalLink && resource?.allow_download !== false);
 
   const fileSizeBytes = isDirect ? task.requirement_doc_size_bytes : resource?.size_bytes;
   const formattedSize = fileSizeBytes ? formatBytes(fileSizeBytes) : null;
-
-  const isOfficeDoc = ['docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls'].includes(ext);
 
   const handleDownload = async () => {
     try {
@@ -150,6 +188,16 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
       toast.success('Download complete!', { id: 'task-doc-dl' });
     } catch {
       toast.error('Download failed or not permitted.', { id: 'task-doc-dl' });
+    }
+  };
+
+  const handleOpenNewTab = () => {
+    if (isExternalLink) {
+      window.open(resource.url, '_blank', 'noopener,noreferrer');
+    } else if (blobUrl) {
+      window.open(blobUrl, '_blank');
+    } else {
+      handleDownload();
     }
   };
 
@@ -218,15 +266,14 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
               </div>
             )}
 
-            <a
-              href={previewUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--surface-card)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-primary)] transition-colors"
+            <button
+              type="button"
+              onClick={handleOpenNewTab}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--surface-card)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>Open</span>
-            </a>
+            </button>
 
             {allowDownload && (
               <Button variant="primary" size="sm" icon={Download} onClick={handleDownload}>
@@ -247,7 +294,22 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
 
         {/* Viewer Body */}
         <div className="flex-1 overflow-auto bg-[var(--app-bg)] p-4 min-h-[420px] flex items-center justify-center">
-          {isExternalLink ? (
+          {loadingDoc ? (
+            <div className="text-center py-12 space-y-3">
+              <div className="w-8 h-8 mx-auto border-2 border-[var(--color-accent-text)] border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs font-semibold text-[var(--text-secondary)]">Loading secure preview...</p>
+            </div>
+          ) : docError ? (
+            <div className="text-center max-w-md space-y-3 p-6 rounded-2xl border border-rose-500/30 bg-rose-500/10 text-rose-300">
+              <AlertTriangle className="w-8 h-8 mx-auto text-rose-400" />
+              <p className="text-xs font-medium">{docError}</p>
+              {allowDownload && (
+                <Button variant="secondary" size="sm" icon={Download} onClick={handleDownload}>
+                  Download Directly
+                </Button>
+              )}
+            </div>
+          ) : isExternalLink ? (
             <div className="text-center max-w-md space-y-3 p-6 rounded-2xl border border-[var(--border-color)] bg-[var(--surface-card)] shadow-xs">
               <FileText className="w-10 h-10 mx-auto text-[var(--color-accent-text)]" />
               <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
@@ -256,15 +318,14 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
               <p className="text-xs text-[var(--text-secondary)]">
                 This instruction guide is hosted externally. Open it in a new browser tab to review before starting your work.
               </p>
-              <a
-                href={previewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-contrast)] text-xs font-bold transition-colors"
+              <button
+                type="button"
+                onClick={handleOpenNewTab}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-contrast)] text-xs font-bold transition-colors cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>Open Resource</span>
-              </a>
+              </button>
             </div>
           ) : isOfficeDoc ? (
             /* Dedicated Office / Word DOCX Card */
@@ -292,15 +353,14 @@ export const TaskDocumentPreviewModal = ({ task, onClose }) => {
                 <Button variant="primary" size="md" icon={Download} onClick={handleDownload}>
                   Download Document
                 </Button>
-                <a
-                  href={previewUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-xs font-bold text-[var(--text-primary)] transition-colors"
+                <button
+                  type="button"
+                  onClick={handleOpenNewTab}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--surface-subtle)] hover:bg-[var(--surface-hover)] text-xs font-bold text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>Open in Browser</span>
-                </a>
+                </button>
               </div>
             </div>
           ) : ['pdf', 'txt', 'md'].includes(ext) ? (
@@ -687,16 +747,16 @@ export const TaskDetailsAndSubmitModal = ({
                           {sub.files?.length > 0 && (
                             <div className="flex flex-wrap gap-1.5 pt-1">
                               {sub.files.map((f) => (
-                                <a
+                                <button
                                   key={f.id}
-                                  href={submissionsAPI.getDownloadUrl(f.id)}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-color)] text-[11px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                                  type="button"
+                                  onClick={() => submissionsAPI.downloadSubmissionFile(f.id, f.original_name)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--surface-subtle)] border border-[var(--border-color)] text-[11px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                                  title="Download submission file"
                                 >
                                   <Download className="w-3 h-3 text-[var(--color-accent-text)]" />
                                   <span>{f.original_name}</span>
-                                </a>
+                                </button>
                               ))}
                             </div>
                           )}

@@ -12,14 +12,17 @@ Tests:
 import sys
 import os
 import io
+import shutil
 from typing import Dict, Any
 
 # Ensure backend directory is in path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 from starlette.testclient import TestClient
 from app.main import app
-from app.database import SessionLocal
+from app.database import get_db
 from app.models.user import User, UserRole, AccountStatus
 from app.models.learning_session import LearningSession
 from app.models.domain import Domain
@@ -36,15 +39,47 @@ def get_auth_headers(user: User) -> Dict[str, str]:
 
 
 def run_tests():
-    db = SessionLocal()
+    real_db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aws_community_hub.db")
+    disposable_db_path = f"/tmp/disposable_phase2_{os.getpid()}.db"
+    shutil.copy2(real_db_path, disposable_db_path)
+
+    test_engine = create_engine(f"sqlite:///{disposable_db_path}", connect_args={"check_same_thread": False})
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+    def override_get_db():
+        db_session = TestingSessionLocal()
+        try:
+            yield db_session
+        finally:
+            db_session.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    db = TestingSessionLocal()
+
     print("=" * 80)
     print("STARTING PHASE 2 DOCUMENT STORAGE & PREVIEW ARCHITECTURE TEST SUITE")
+    print(f"Isolated Disposable DB: {disposable_db_path}")
     print("=" * 80)
 
     try:
         # Load test accounts
         super_admin = db.query(User).filter(User.role == UserRole.super_admin).first()
-        admin_user = db.query(User).filter(User.role == UserRole.admin).first()
+        admin_user = db.query(User).filter(
+            User.role.in_([UserRole.main_admin, UserRole.domain_admin]),
+            User.account_status == AccountStatus.active
+        ).first()
+        if not admin_user:
+            admin_user = User(
+                email="phase2.admin@awssbgl.lgu.edu.pk",
+                hashed_password="test_hashed_password",
+                full_name="Phase 2 Test Domain Admin",
+                role=UserRole.domain_admin,
+                account_status=AccountStatus.active,
+            )
+            db.add(admin_user)
+            db.commit()
+            db.refresh(admin_user)
+
         student1 = db.query(User).filter(User.role == UserRole.student, User.account_status == AccountStatus.active).first()
         student2 = db.query(User).filter(User.role == UserRole.student, User.account_status == AccountStatus.active, User.id != student1.id).first()
 
@@ -89,7 +124,22 @@ def run_tests():
         db.commit()
 
         # Target session 1 for testing
-        session1 = db.query(LearningSession).filter(LearningSession.id == 1).first()
+        session1 = db.query(LearningSession).filter(LearningSession.domain_id == domain1.id).first()
+        if not session1:
+            session1 = LearningSession(
+                domain_id=domain1.id,
+                phase_number=1,
+                week_number=1,
+                session_number=1,
+                title="Session 1: Modern Frontend Architecture & Clean UI Component Systems",
+                description="Introductory frontend module",
+                is_published=True,
+                is_archived=False,
+                resources=[],
+            )
+            db.add(session1)
+            db.commit()
+            db.refresh(session1)
         assert session1, "Session 1 not found in DB"
         print(f"Target Session: ID {session1.id} - '{session1.title}' (Domain {session1.domain_id})")
 
@@ -291,6 +341,21 @@ def run_tests():
 
         # 4.4 Domain Isolation: Student 1 attempts to access Domain 2 (Cloud) session document
         session2_cloud = db.query(LearningSession).filter(LearningSession.domain_id == domain2.id).first()
+        if not session2_cloud:
+            session2_cloud = LearningSession(
+                domain_id=domain2.id,
+                phase_number=1,
+                week_number=1,
+                session_number=1,
+                title="Session 2: Cloud Architecture & VPC Fundamentals",
+                description="Cloud computing deep dive",
+                is_published=True,
+                is_archived=False,
+                resources=[],
+            )
+            db.add(session2_cloud)
+            db.commit()
+            db.refresh(session2_cloud)
         if session2_cloud:
             # Upload a doc to Cloud session
             res_cloud_doc = client.post(
@@ -341,6 +406,11 @@ def run_tests():
 
         # Explicitly delete test resources (cleaning up test files)
         for doc_id in [docx_resource["id"], pptx_resource["id"], txt_resource["id"], pdf_resource["id"]]:
+            client.put(
+                f"{API_PREFIX}/sessions/{session1.id}/resources/{doc_id}",
+                json={"status": "draft"},
+                headers=get_auth_headers(admin_user),
+            )
             del_res = client.delete(
                 f"{API_PREFIX}/sessions/{session1.id}/resources/{doc_id}",
                 headers=get_auth_headers(admin_user),
@@ -350,6 +420,11 @@ def run_tests():
 
         # Clean up cloud doc if created
         if session2_cloud and 'cloud_doc_id' in locals():
+            client.put(
+                f"{API_PREFIX}/sessions/{session2_cloud.id}/resources/{cloud_doc_id}",
+                json={"status": "draft"},
+                headers=get_auth_headers(super_admin),
+            )
             client.delete(
                 f"{API_PREFIX}/sessions/{session2_cloud.id}/resources/{cloud_doc_id}",
                 headers=get_auth_headers(super_admin),
@@ -366,6 +441,14 @@ def run_tests():
 
     finally:
         db.close()
+        app.dependency_overrides.clear()
+        for suffix in ("", "-wal", "-shm"):
+            p = f"{disposable_db_path}{suffix}"
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
 
 if __name__ == "__main__":
     run_tests()

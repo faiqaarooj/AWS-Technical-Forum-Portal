@@ -7,6 +7,7 @@ from typing import Optional, List
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from pydantic import BaseModel
@@ -26,12 +27,20 @@ from app.middleware.auth import (
     get_authorized_domain_ids,
     require_domain_admin_access,
     get_student_enrolled_domain_ids,
+    resolve_user_from_ticket_or_credentials,
 )
 from app.services.audit_service import log_audit
 from app.services.email_service import email_service
-from app.services.file_service import save_upload, get_file_path, delete_file
+from app.services.file_service import (
+    save_upload,
+    get_file_path,
+    delete_file,
+    get_file_response,
+    is_storage_key,
+)
 
 router = APIRouter(prefix="/badges", tags=["Badges & Achievements"])
+_badge_bearer = HTTPBearer(auto_error=False)
 
 ALLOWED_BADGE_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_BADGE_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp"}
@@ -297,6 +306,7 @@ async def create_badge(
     domain_id: Optional[str] = Form(None),
     canva_template_url: Optional[str] = Form(None),
     artwork: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
@@ -340,10 +350,21 @@ async def create_badge(
         require_domain_admin_access(admin_user, parsed_domain_id, db)
 
     saved_artwork = None
-    if artwork is not None and artwork.filename:
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("badge_artwork")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge artwork object not found in storage.")
+        saved_artwork = {
+            "stored_path": storage_key,
+            "original_name": Path(storage_key).name,
+            "mime_type": "image/png",
+            "size_bytes": 0,
+        }
+    elif artwork is not None and artwork.filename:
         _validate_and_save_artwork_sync_check(artwork)
         try:
-            saved_artwork = await save_upload(artwork, subfolder="badges", max_bytes=MAX_BADGE_IMAGE_BYTES)
+            saved_artwork = await save_upload(artwork, subfolder="badges", max_bytes=MAX_BADGE_IMAGE_BYTES, category="badge_artwork")
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
@@ -740,19 +761,20 @@ def get_verified_badge_artwork(verification_id: str, db: Session = Depends(get_d
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge artwork not found")
 
     try:
-        file_path = get_file_path(sb.badge.image_stored_path)
+        ext = Path(sb.badge.image_stored_path).suffix.lower()
+        media_type = BADGE_MEDIA_TYPES.get(ext, "image/png")
+        return get_file_response(
+            stored_path=sb.badge.image_stored_path,
+            filename=sb.badge.image_original_name or f"badge_{sb.badge.id}{ext}",
+            download=False,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "public, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     except (FileNotFoundError, PermissionError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge artwork not found")
-
-    media_type = BADGE_MEDIA_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
-    return FileResponse(
-        path=file_path,
-        media_type=media_type,
-        headers={
-            "Cache-Control": "public, max-age=3600",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
 
 
 @router.get("/verify/{verification_id}")
@@ -793,14 +815,22 @@ def verify_badge(verification_id: str, db: Session = Depends(get_db)):
 @router.get("/{badge_id}/artwork")
 def get_badge_artwork(
     badge_id: int,
+    ticket: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_badge_bearer),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_flexible),
 ):
     """Serve stored badge artwork securely without exposing filesystem paths.
     - Draft badges: authorized admins only (Domain Admins restricted to their domains).
     - Archived badges: authorized admins OR students who earned this badge.
     - Published badges: authenticated active users (students scoped to enrolled domains + global).
     """
+    current_user = resolve_user_from_ticket_or_credentials(
+        credentials=credentials,
+        ticket=ticket,
+        resource_type="badge_artwork",
+        resource_id=badge_id,
+        db=db,
+    )
     badge = db.query(Badge).filter(Badge.id == badge_id).first()
     if not badge or not badge.image_stored_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge artwork not found")
@@ -837,19 +867,20 @@ def get_badge_artwork(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Badge belongs to a domain you are not enrolled in.")
 
     try:
-        file_path = get_file_path(badge.image_stored_path)
+        ext = Path(badge.image_stored_path).suffix.lower()
+        media_type = BADGE_MEDIA_TYPES.get(ext, "image/png")
+        return get_file_response(
+            stored_path=badge.image_stored_path,
+            filename=badge.image_original_name or f"badge_{badge_id}{ext}",
+            download=False,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     except (FileNotFoundError, PermissionError):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge artwork file not found")
-
-    media_type = BADGE_MEDIA_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
-    return FileResponse(
-        path=file_path,
-        media_type=media_type,
-        headers={
-            "Cache-Control": "private, max-age=3600",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
 
 
 @router.get("/{badge_id}")
@@ -984,22 +1015,40 @@ def update_badge(
 @router.post("/{badge_id}/artwork")
 async def upload_or_replace_badge_artwork(
     badge_id: int,
-    artwork: UploadFile = File(...),
+    artwork: Optional[UploadFile] = File(None),
+    storage_key: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     admin_user: User = Depends(require_admin),
 ):
-    """Upload or replace badge artwork while preserving badge identity and all historical awards."""
+    """Upload or replace badge artwork while preserving badge identity and all historical awards.
+    Supports direct signed upload key (Supabase Storage) or direct file upload.
+    """
     badge = db.query(Badge).filter(Badge.id == badge_id).first()
     if not badge:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge not found")
 
     _assert_can_manage_badge(admin_user, badge, db)
-    _validate_and_save_artwork_sync_check(artwork)
 
-    try:
-        saved = await save_upload(artwork, subfolder="badges", max_bytes=MAX_BADGE_IMAGE_BYTES)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if not artwork and not storage_key:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Either 'artwork' or 'storage_key' must be provided.")
+
+    if storage_key:
+        from app.services.storage_service import storage_service
+        cfg = storage_service.get_category_config("badge_artwork")
+        if not storage_service.verify_object_exists(cfg.bucket_name, storage_key):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Badge artwork object not found in storage.")
+        saved = {
+            "stored_path": storage_key,
+            "original_name": Path(storage_key).name,
+            "mime_type": "image/png",
+            "size_bytes": 0,
+        }
+    else:
+        _validate_and_save_artwork_sync_check(artwork)
+        try:
+            saved = await save_upload(artwork, subfolder="badges", max_bytes=MAX_BADGE_IMAGE_BYTES, category="badge_artwork", resource_id=str(badge.id))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     old_path = badge.image_stored_path
     now = datetime.now(timezone.utc)

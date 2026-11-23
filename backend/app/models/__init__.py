@@ -19,6 +19,7 @@ from app.models.audit_log import AuditLog
 from app.models.learning_session import LearningSession
 from app.models.badge import Badge, StudentBadge
 from app.models.system_setting import SystemSetting
+from app.models.download_ticket import DownloadTicket
 from app.models.task_progress import StudentTaskProgress, StudentChecklistProgress, StudentProgressStatus
 from app.models.curriculum import (
     CurriculumPhase,

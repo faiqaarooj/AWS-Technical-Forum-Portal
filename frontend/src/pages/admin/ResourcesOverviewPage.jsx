@@ -154,7 +154,9 @@ export const ResourcesOverviewPage = () => {
       return;
     }
     if (item.source === 'curriculum') {
-      window.open(curriculumAPI.getResourceDownloadUrl(item.id), '_blank', 'noopener,noreferrer');
+      curriculumAPI
+        .downloadResourceFile(item.id, item.fileName || item.title)
+        .catch(() => toast.error('Unable to download resource file'));
     }
   };
 

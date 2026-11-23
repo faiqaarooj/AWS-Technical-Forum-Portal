@@ -1,7 +1,7 @@
 """Auth & RBAC middleware — centralized authentication, role checks, and fail-closed domain isolation."""
 
 from datetime import timezone
-from typing import Optional, List
+from typing import Optional, List, Any
 from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -16,15 +16,26 @@ security = HTTPBearer(auto_error=False)
 
 
 def _resolve_user_from_token(token: str, db: Session) -> User:
-    """Resolve a User record from a Firebase ID token or local JWT."""
+    """Resolve a User record from a Supabase Auth token, Firebase ID token, or local JWT."""
     user_email = None
     token_iat = None
+    supabase_uid = None
 
-    if settings.firebase_enabled:
+    # 1. Supabase Auth token verification
+    if getattr(settings, "SUPABASE_AUTH_ENABLED", True):
+        from app.services.auth_service import verify_supabase_token
+        supabase_data = verify_supabase_token(token)
+        if supabase_data:
+            user_email = supabase_data.get("email")
+            supabase_uid = supabase_data.get("sub")
+
+    # 2. Firebase ID token verification
+    if not user_email and settings.firebase_enabled:
         decoded = verify_firebase_token(token)
         if decoded:
             user_email = decoded.get("email")
 
+    # 3. Local JWT verification
     if not user_email:
         payload = decode_access_token(token)
         if payload is None:
@@ -41,7 +52,16 @@ def _resolve_user_from_token(token: str, db: Session) -> User:
             detail="Could not validate credentials",
         )
 
-    user = db.query(User).filter(User.email == user_email).first()
+    # Resolve user by auth_uid or email
+    user = None
+    if supabase_uid:
+        user = db.query(User).filter((User.auth_uid == supabase_uid) | (User.email == user_email)).first()
+        if user and not user.auth_uid:
+            user.auth_uid = supabase_uid
+            db.commit()
+    else:
+        user = db.query(User).filter(User.email == user_email).first()
+
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -56,6 +76,15 @@ def _resolve_user_from_token(token: str, db: Session) -> User:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Token is no longer valid for this account",
             )
+
+    # Server-side 5-minute inactivity expiration check
+    from app.services.session_activity import session_activity_tracker
+    iat_float = float(token_iat) if token_iat is not None else None
+    if not session_activity_tracker.check_and_update_activity(user.id, token_iat=iat_float):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired due to inactivity. Please log in again.",
+        )
 
     if user.account_status == AccountStatus.disabled:
         raise HTTPException(
@@ -81,26 +110,73 @@ async def get_current_user(
 
 async def get_current_user_flexible(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-    token: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ) -> User:
-    """Authenticate via Authorization Bearer header or ?token= query param (for file downloads/previews).
+    """Authenticate strictly via Authorization Bearer header.
+    Query-param JWT authentication (?token=) has been completely removed for security.
     Enforces active account status — rejects disabled, pending, and expired accounts.
     """
-    auth_token = credentials.credentials if credentials else token
-    if not auth_token:
+    if not credentials or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication token is required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user = _resolve_user_from_token(auth_token, db)
+    user = _resolve_user_from_token(credentials.credentials, db)
     if user.account_status != AccountStatus.active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Account is not active. Current status: {user.account_status.value}",
         )
     return user
+
+
+def resolve_user_from_ticket_or_credentials(
+    credentials: Optional[HTTPAuthorizationCredentials],
+    ticket: Optional[str],
+    resource_type: str,
+    resource_id: Any,
+    db: Session,
+) -> User:
+    """Resolve and authenticate a user either through Authorization Bearer header
+    or through a short-lived single-use download ticket.
+    Enforces atomic ticket consumption and active account verification.
+    Session JWTs in query parameters are strictly rejected.
+    """
+    if credentials is not None and credentials.credentials:
+        user = _resolve_user_from_token(credentials.credentials, db)
+        if user.account_status != AccountStatus.active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Account is not active. Current status: {user.account_status.value}",
+            )
+        return user
+
+    if ticket:
+        from app.services.ticket_service import get_ticket_service
+        user_id = get_ticket_service().consume_ticket(
+            raw_ticket=ticket,
+            resource_type=resource_type,
+            resource_id=str(resource_id),
+        )
+        if not user_id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid, expired, or previously consumed download ticket.",
+            )
+        user = db.query(User).filter(User.id == user_id).first()
+        if not user or user.account_status != AccountStatus.active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User account associated with this ticket is inactive or disabled.",
+            )
+        return user
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Authentication required. Provide Authorization Bearer header or a valid download ticket.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 async def require_active(current_user: User = Depends(get_current_user)) -> User:
