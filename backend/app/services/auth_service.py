@@ -37,10 +37,14 @@ def decode_access_token(token: str) -> Optional[dict]:
         return None
 
 
+_SUPABASE_TOKEN_CACHE = {}
+
+
 def verify_supabase_token(access_token: str) -> Optional[dict]:
     """Verify a Supabase Auth access token.
     1. Inspects token claims without verification to quickly detect Supabase token signature.
-    2. Validates against Supabase Auth API GET /auth/v1/user.
+    2. Checks in-memory cache (TTL 60s) to avoid redundant external network roundtrips.
+    3. Validates against Supabase Auth API GET /auth/v1/user.
     Returns dict with 'sub' (auth_uid), 'email', 'user_metadata', 'app_metadata' or None.
     """
     if not access_token or not getattr(settings, "SUPABASE_AUTH_ENABLED", True):
@@ -56,6 +60,14 @@ def verify_supabase_token(access_token: str) -> Optional[dict]:
     except Exception:
         return None
 
+    import hashlib
+    import time
+
+    token_hash = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
+    cached = _SUPABASE_TOKEN_CACHE.get(token_hash)
+    if cached and cached.get("expires_at", 0) > time.time():
+        return cached.get("data")
+
     supabase_url = (getattr(settings, "SUPABASE_URL", "") or "https://wbrmfnaxvkeeurgxwqay.supabase.co").rstrip("/")
     api_key = getattr(settings, "SUPABASE_ANON_KEY", "") or getattr(settings, "SUPABASE_KEY", "")
 
@@ -69,12 +81,23 @@ def verify_supabase_token(access_token: str) -> Optional[dict]:
             resp = client.get(f"{supabase_url}/auth/v1/user", headers=headers)
             if resp.status_code == 200:
                 user_info = resp.json()
-                return {
+                data = {
                     "sub": user_info.get("id"),
                     "email": user_info.get("email"),
                     "user_metadata": user_info.get("user_metadata", {}),
                     "app_metadata": user_info.get("app_metadata", {}),
                 }
+                # Cache for 60 seconds to make parallel dashboard queries near-instantaneous
+                if len(_SUPABASE_TOKEN_CACHE) > 200:
+                    now = time.time()
+                    for k in list(_SUPABASE_TOKEN_CACHE.keys()):
+                        if _SUPABASE_TOKEN_CACHE[k].get("expires_at", 0) <= now:
+                            _SUPABASE_TOKEN_CACHE.pop(k, None)
+                _SUPABASE_TOKEN_CACHE[token_hash] = {
+                    "expires_at": time.time() + 60,
+                    "data": data,
+                }
+                return data
     except Exception:
         pass
 
