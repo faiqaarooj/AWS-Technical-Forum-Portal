@@ -143,7 +143,7 @@ def create_admin(
         expires_delta=timedelta(days=7),
     )
     activation_code = uuid.uuid4().hex[:8].upper()
-    portal_url = settings.PORTAL_BASE_URL.rstrip("/")
+    portal_url = str(getattr(settings, "PORTAL_BASE_URL", "") or "http://localhost:3000").rstrip("/")
     setup_link = f"{portal_url}/activate?token={activation_token}"
 
     log_audit(

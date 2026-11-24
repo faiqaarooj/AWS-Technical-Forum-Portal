@@ -53,7 +53,7 @@ def _resolve_storage_uri() -> str:
     Fails closed in production environments if distributed Redis storage is not configured,
     preventing silent fallback to in-memory rate limiting.
     """
-    storage_url = (settings.RATE_LIMIT_STORAGE_URL or "").strip()
+    storage_url = (getattr(settings, "RATE_LIMIT_STORAGE_URL", "") or "").strip()
     if settings.is_production:
         if not storage_url:
             raise RuntimeError(
