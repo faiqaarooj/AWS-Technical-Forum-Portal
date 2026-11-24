@@ -25,20 +25,6 @@ cd /Users/apple/.gemini/antigravity/scratch/aws-community-hub
 ./start.sh
 ```
 
-- **Frontend**: [http://localhost:5173](http://localhost:5173)
-- **Backend API & Swagger Docs**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- **Health Check**: [http://127.0.0.1:8000/api/health](http://127.0.0.1:8000/api/health)
-
----
-
-## 🔑 Demo Credentials
-
-| Role | Email | Password |
-|---|---|---|
-| **Admin** | `admin@awssbgl.lgu.edu.pk` | `admin123` |
-| **Student** | `student@awssbgl.lgu.edu.pk` | `student123` |
-
-*(Quick-fill buttons are also available right on the login screen for instant one-click testing.)*
 
 ---
 
