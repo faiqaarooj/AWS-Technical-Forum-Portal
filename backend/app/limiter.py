@@ -76,4 +76,6 @@ limiter = Limiter(
     key_func=get_client_ip,
     storage_uri=_resolve_storage_uri(),
     default_limits=[],
+    swallow_errors=True,
+    in_memory_fallback_enabled=True,
 )
