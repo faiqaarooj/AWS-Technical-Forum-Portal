@@ -423,6 +423,8 @@ app = FastAPI(
     description="Internal web portal for AWS Student Builder Group — Lahore Garrison University",
     version="1.1.0",
     lifespan=lifespan,
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
 )
 
 # SlowAPI rate limiter registration
@@ -473,7 +475,7 @@ def health_check():
 def root():
     return {
         "message": "AWS SBGL-LGU Community Hub API is running",
-        "docs": "/docs",
+        "docs": "/api/docs",
         "health": "/api/health",
     }
 

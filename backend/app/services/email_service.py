@@ -81,7 +81,7 @@ class EmailService:
                 print(f"[EmailService] Idempotency hit: {idempotency_key} already sent to {recipient_email}")
                 return existing
 
-        template_data["portal_url"] = template_data.get("portal_url", settings.PORTAL_BASE_URL)
+        template_data["portal_url"] = template_data.get("portal_url", settings.PORTAL_BASE_URL).rstrip("/")
         subject, html_content, text_content = render_email(event_type, template_data)
 
         if existing:

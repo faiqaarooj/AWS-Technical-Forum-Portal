@@ -1,0 +1,29 @@
+# Version Control & IDE
+.git
+.github
+.vscode
+.agents
+.gemini
+
+# Python Virtual Environments & Bytecode
+backend/venv/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local Database Files & Backups
+backend/*.db*
+*.sqlite*
+backend/aws_community_hub.db*
+
+# Local Uploads & Test Artifacts
+backend/uploads/
+backend/test_*.py
+backend/rehearse_migration.py
+backend/phase7_load_benchmark.py
+backend/migrate_*.py
+
+# Node Modules (Built by Vercel)
+frontend/node_modules/
+

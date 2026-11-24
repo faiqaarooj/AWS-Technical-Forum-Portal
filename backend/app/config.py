@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> List[str]:
         """Normalized list of allowed CORS origins with whitespace and trailing slashes stripped."""
         raw = [origin.strip().rstrip("/") for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        if self.PORTAL_BASE_URL and self.PORTAL_BASE_URL.strip():
+            portal_origin = self.PORTAL_BASE_URL.strip().rstrip("/")
+            if portal_origin not in raw:
+                raw.append(portal_origin)
         if not raw and not self.is_production:
             return ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"]
         return raw

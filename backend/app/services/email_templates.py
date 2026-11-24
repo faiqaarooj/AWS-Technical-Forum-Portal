@@ -91,7 +91,7 @@ def _base_html_layout(title: str, content_html: str, action_url: str = "", actio
 
 def render_email(event_type: str, data: Dict[str, Any]) -> Tuple[str, str, str]:
     """Render Subject, HTML Body, and Plain Text Body for a given event."""
-    portal_url = data.get("portal_url", "http://localhost:3000")
+    portal_url = str(data.get("portal_url", "http://localhost:3000")).rstrip("/")
     recipient_name = data.get("name", "Builder")
 
     if event_type == "student_invitation":

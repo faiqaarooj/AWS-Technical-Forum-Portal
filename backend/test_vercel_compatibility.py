@@ -60,6 +60,11 @@ class TestVercelCompatibility(unittest.TestCase):
         self.assertIsNotNone(api.index.app)
         self.assertEqual(api.index.app.title, "AWS SBGL-LGU Community Hub API")
 
+        # Also verify backend/main.py service entrypoint
+        import main
+        self.assertIsNotNone(main.app)
+        self.assertEqual(main.app.title, "AWS SBGL-LGU Community Hub API")
+
     # 2. Application Startup Without Filesystem Writes
     def test_02_startup_without_filesystem_writes(self):
         test_settings = Settings(IS_SERVERLESS=True, STORAGE_BACKEND="supabase", SUPABASE_URL="https://test.supabase.co", SUPABASE_KEY="secret")
@@ -229,16 +234,39 @@ class TestVercelCompatibility(unittest.TestCase):
         is_active2 = SessionActivityTracker.check_and_update_activity(user_id=88888, token_iat=recent_iat)
         self.assertTrue(is_active2)
 
-    # 14. Frontend API Routing and Build Verification
+    # 14. Frontend API Routing and Build Verification (Vercel Services Architecture)
     def test_14_frontend_api_routing_and_build(self):
-        # Check that vercel.json specifies correct routing
+        # Check that vercel.json specifies valid Vercel Services configuration
         import json
         with open(ROOT_DIR / "vercel.json") as f:
             v_conf = json.load(f)
-        routes = v_conf.get("routes", [])
-        api_route = next((r for r in routes if r.get("src") == "/api/(.*)"), None)
-        self.assertIsNotNone(api_route)
-        self.assertEqual(api_route.get("dest"), "api/index.py")
+
+        self.assertIn("services", v_conf, "vercel.json must define services block")
+        services = v_conf["services"]
+        self.assertIn("backend", services)
+        self.assertIn("frontend", services)
+
+        # Verify backend service configuration & bindings
+        backend_svc = services["backend"]
+        self.assertEqual(backend_svc.get("root"), "backend")
+        self.assertEqual(backend_svc.get("framework"), "fastapi")
+        bindings = backend_svc.get("bindings", [])
+        self.assertTrue(any(b.get("service") == "frontend" and b.get("env") == "PORTAL_BASE_URL" for b in bindings))
+
+        # Verify frontend service configuration
+        frontend_svc = services["frontend"]
+        self.assertEqual(frontend_svc.get("root"), "frontend")
+        self.assertEqual(frontend_svc.get("framework"), "vite")
+
+        # Verify top-level rewrites
+        rewrites = v_conf.get("rewrites", [])
+        api_rewrite = next((r for r in rewrites if r.get("source") == "/api/(.*)"), None)
+        self.assertIsNotNone(api_rewrite)
+        self.assertEqual(api_rewrite.get("destination", {}).get("service"), "backend")
+
+        frontend_rewrite = next((r for r in rewrites if r.get("source") == "/(.*)"), None)
+        self.assertIsNotNone(frontend_rewrite)
+        self.assertEqual(frontend_rewrite.get("destination", {}).get("service"), "frontend")
 
 
 if __name__ == "__main__":
