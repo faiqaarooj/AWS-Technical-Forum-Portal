@@ -103,7 +103,13 @@ class SessionActivityTracker:
 
         timeout = cls.get_timeout_seconds()
         now = time.time()
+        is_prod = _is_production_serverless()
         r = _get_redis()
+
+        # In production serverless, Redis is mandatory: fail closed immediately if missing
+        if is_prod and r is None:
+            logger.error("Production serverless requires Redis for session activity tracking. Rejecting request.")
+            return False
 
         # Redis distributed tracking using atomic Lua evaluation
         if r is not None:
@@ -114,7 +120,13 @@ class SessionActivityTracker:
                 result = r.eval(_LUA_ACTIVITY_SCRIPT, 1, key, str(now), str(timeout), iat_str)
                 return bool(result == 1)
             except Exception as exc:
-                logger.warning("Redis activity check error for user %s: %s (falling back to memory)", user_id, exc)
+                logger.error("Redis activity check error for user %s: %s", user_id, exc)
+                if is_prod:
+                    return False
+
+        # In-memory sliding window tracking (LOCAL DEV & OFFLINE TEST HARNESS ONLY)
+        if is_prod:
+            return False
 
         with _local_activity_lock:
             last_active = _local_activity_cache.get(user_id)
